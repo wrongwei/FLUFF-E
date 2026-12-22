@@ -164,6 +164,44 @@ def test_static_offsets(env):
     assert np.allclose(actual[:, PLUNGE], -60, atol=0.05)
 
 
+def test_rotation_axes_are_used_and_recorded(env):
+    """Yaw about an axis at the leading edge: the load cell swings, the DoFs do not."""
+    att = cfg.Attachment(yaw_axis_x_mm=0.0, yaw_axis_y_mm=5.0, roll_axis_z_mm=-12.5,
+                         pitch_axis_x_mm=30.0)
+    cfg.save(att, env.config_dir)
+    path = env.sheet([quick_case(yaw_amp=10, yaw_freq=0.5)])
+    sent = []
+    runner = env.runner(path)
+    real_servo = env.rig.arm.servo
+    env.rig.arm.servo = lambda pose: (sent.append(np.array(pose)), real_servo(pose))[1]
+    assert runner.run() == "completed"
+    # The TCP (on the flange axis, 45 mm behind the yaw axis) moves on an arc...
+    sent = np.array(sent)
+    swing = np.linalg.norm(sent[:, :2] - sent[0, :2], axis=1).max()
+    assert swing == pytest.approx(2 * np.hypot(45, 5) * np.sin(np.radians(5)), rel=0.05)
+    # ...while the recorded kinematics are pure yaw.
+    header, _, data = data_of(env)
+    actual = data[:, ACT]
+    assert np.abs(actual[:, YAW]).max() == pytest.approx(10, abs=1.0)
+    assert np.abs(actual[:, [SURGE, SWAY]]).max() < 0.05
+    assert np.allclose(actual[:, PLUNGE], -50, atol=0.05)
+    # The axis positions and the propulsor size are in the header of both files.
+    text = "\n".join(header)
+    for expected in ("rotation_axes: positions from the top corner of the propulsor on its "
+                     "leading edge", "roll_axis_y_mm: 0.0", "roll_axis_z_mm: -12.5",
+                     "pitch_axis_x_mm: 30.0", "pitch_axis_z_mm: 0.0", "yaw_axis_x_mm: 0.0",
+                     "yaw_axis_y_mm: 5.0", "propulsor_span_mm: 140.0",
+                     "propulsor_chord_mm: 90.0", "flange_axis_from_le_mm: 45.0",
+                     "flange_to_propulsor_top_mm: 160.0"):
+        assert expected in text
+    m = loadmat(env.out_dir / "series" / env.files("*.mat")[0], squeeze_me=True,
+                struct_as_record=False)
+    h = m["header"]
+    assert (h.yaw_axis_x_mm, h.yaw_axis_y_mm, h.roll_axis_z_mm) == (0.0, 5.0, -12.5)
+    assert h.pitch_axis_x_mm == 30.0 and h.propulsor_chord_mm == 90.0
+    assert h.flange_axis_from_le_mm == 45.0 and h.flange_to_propulsor_top_mm == 160.0
+
+
 def test_travel_between_cases_uses_checked_paths(env):
     """On the station line: straight up or down. Anywhere else: via neutral."""
     path = env.sheet([quick_case(), quick_case(plunge_mean=-80),
@@ -707,7 +745,7 @@ def test_declining_the_question_moves_nothing(env):
 def test_unsafe_position_is_refused_without_moving(env):
     for target, reason in (([0, 0, 0, 0, 500, 0], "reach"),
                            ([75, 0, 0, 0, 0, -50], "exceeds"),
-                           ([0, 0, 0, 0, 0, -300], "enter the water"),
+                           ([0, 0, 0, 0, 0, -300], "too close to the water"),
                            ([0, 0, 0, 0, -280, -50], "near wall")):
         assert move(env, target, rig="new").run() == "error"
         message = env.kinds("finished")[-1]["message"]

@@ -44,10 +44,20 @@ the arm base, **+x downstream, +z up, +y to the left when facing downstream**.
 walls, abeam of the arm base, its top at the water surface, unrotated. So
 `plunge_mean_mm = -50` puts the top of the propulsor 50 mm under water.
 
-Rotations pivot about the load cell. When several are combined, the default
-is `R = Rx(roll)·Ry(pitch)·Rz(yaw)`: roll is about the fixed streamwise axis
-and yaw about the propulsor's own span. `rig.json → frame.yaw_axis = "lab"`
-selects the ship convention instead.
+**Rotation axes.** Each rotation is about its own axis, parallel to x, y or
+z, and you choose where each one passes (*Attachment…*). Positions are
+measured from the top corner of the propulsor on its leading edge: x along
+the chord toward the trailing edge, y across the thickness (left facing
+downstream), z up. By default all three pass through the point where the
+arm's flange axis meets the top of the propulsor. Surge, sway and plunge
+move the three axes together. The positions are written in the header of
+every data file.
+
+When several rotations are combined, the default is
+`R = Rx(roll)·Ry(pitch)·Rz(yaw)`: the roll axis is fixed, the pitch axis
+tilts with the roll, and the yaw axis (the propulsor's own span direction)
+with both. `rig.json → frame.yaw_axis = "lab"` selects the ship convention
+instead.
 
 ![Facility sketch](docs/facility_sketch.png)
 
@@ -72,11 +82,18 @@ Check the three files in [config/](config/) before the first real run:
 |---|---|---|
 | `rig.json` | arm IP and limits, lab-frame orientation, DAQ channels and calibration file, pump ports and speed calibration, timings | text editor |
 | `safe_zone.json` | walls, streamwise limits, floor, wall top, ceiling, water surface and station, in the lab frame | GUI → **Safe zone…** |
-| `attachment.json` | arm flange to top of propulsor, propulsor span / chord / thickness, arm flange to load cell | GUI → **Attachment…** |
+| `attachment.json` | arm flange to top of propulsor, propulsor span / chord / thickness, where the flange axis crosses the chord, arm flange to load cell, positions of the roll / pitch / yaw axes | GUI → **Attachment…** |
 
 The streamwise limits (`x_min`, `x_max`) are **placeholders**, and real
 hardware will not start until you have checked every value and ticked *"I have
 checked these values against the facility"*.
+
+**The arm stays dry.** Only the sting, load cell and propulsor may go near
+or into the water. The pre-check refuses any motion that would bring the arm
+itself (its padded links, or the rim of its end flange when tilted) within
+50 mm of the water surface (`rig.json → arm.arm_water_clearance_mm`). With
+the propulsor upright, its top can therefore go at most (flange-to-top
+distance − 50 mm) under water: 110 mm with the default 160 mm.
 
 **Low ceiling.** The ceiling is 603 mm above the arm base, which limits how
 high the arm can lift. A propulsor whose tip is more than about 300 mm below

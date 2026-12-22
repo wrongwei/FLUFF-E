@@ -160,7 +160,61 @@ def test_ceiling_too_low_for_any_pose():
 
 def test_arm_must_stay_out_of_the_water(checker):
     result = checker.check_case(make_case(plunge=-250, **GENTLE))
-    assert "arm itself would enter the water" in result.summary()
+    assert "arm itself would come too close to the water" in result.summary()
+
+
+def test_arm_keeps_a_50_mm_buffer_above_the_water(checker):
+    """Only the sting, load cell and propulsor may go near or into the water."""
+    att, zone = checker.att, checker.zone
+    assert checker.arm.arm_water_clearance_mm == 50.0
+    still = dict(yaw=DofMotion(freq=0.5))
+    # Upright, the lowest point of the arm is its end flange, which is
+    # top_to_flange above the propulsor top: the top can go 160 - 50 = 110 mm deep.
+    limit = -(att.top_to_flange_mm - 50.0)
+    assert checker.check_case(make_case(plunge=limit + 2, **still)).ok
+    result = checker.check_case(make_case(plunge=limit - 2, **still))
+    assert "must stay 50 mm above it" in result.summary()
+    # The buffer follows the setting and the water level.
+    rig = RigConfig()
+    rig.arm.arm_water_clearance_mm = 80.0
+    cautious = MotionChecker(rig, roomy(), Attachment())
+    assert not cautious.check_case(make_case(plunge=limit + 2, **still)).ok
+    higher_water = MotionChecker(RigConfig(), roomy(water_surface_z=zone.water_surface_z + 30),
+                                 Attachment())
+    # Same plunge = same height above the (higher) water: still fine.
+    assert higher_water.check_case(make_case(plunge=limit + 2, **still)).ok
+    # A plunge oscillation is judged at its lowest point.
+    assert not checker.check_case(make_case(plunge=DofMotion(15, 0.5, mean=limit + 10))).ok
+    assert checker.check_case(make_case(plunge=DofMotion(5, 0.5, mean=limit + 10))).ok
+
+
+def test_arm_bottom_accounts_for_padding_and_a_tilted_flange(checker):
+    geo, arm = checker.geo, checker.arm
+    frame = checker.frame()
+    bottom = lambda v, q: (lambda q: (geo.body(q)["_arm_bottom"][0][0, 2], q))(
+        kin.inverse(kin.pose_to_matrix(frame.to_pose(v)), q, geo.tool))
+    q0 = checker.neutral_joints()
+    upright = [0, 0, 0, 0, 0, -60]
+    low, q = bottom(upright, q0)
+    flange_z = geo.body(q)["_flange"][0][0, 2]
+    assert low == pytest.approx(flange_z)                    # flat flange, pointing down
+    # Tilted: the rim of the flange dips below its centre by r * sin(tilt).
+    low_t, q = bottom([30, 0, 0, 0, 0, -60], q)
+    flange_t = geo.body(q)["_flange"][0][0, 2]
+    assert low_t == pytest.approx(flange_t - arm.flange_radius_mm * np.sin(np.radians(30)))
+    # The padded links count too: every arm point, less its padding, is above "bottom".
+    body = geo.body(q)
+    for part in ("upper_arm", "forearm"):
+        pts, r = body[part]
+        assert (pts[:, 2] - r).min() >= low_t - 1e-9
+    # A tilt that brings the rim into the buffer is refused although the
+    # flange centre alone would pass.
+    v = [40, 0, 0, 0, 0, -60]
+    _, q = bottom(v, q)
+    b = geo.body(q)
+    water = checker.zone.water_surface_z
+    assert b["_flange"][0][0, 2] > water + 50 > b["_arm_bottom"][0][0, 2]
+    assert "too close to the water" in checker.water_problem(b, in_air=False)
 
 
 def test_joint_limit_is_checked(checker):
@@ -310,21 +364,59 @@ def test_propulsor_chord_matters():
     assert "propulsor would hit the far wall" in result.summary()
 
 
+def box_in_lab(att):
+    """Propulsor box corners at rest, in lab axes relative to the TCP."""
+    geo = RigGeometry(RigConfig(), SafeZone(), att)
+    return (kin.rpy_to_matrix(geo.rpy) @ geo.box_corners.T).T @ geo.L
+
+
 def test_propulsor_box_dimensions():
-    def extents(att):
-        geo = RigGeometry(RigConfig(), SafeZone(), att)
-        a = np.radians(geo.rig.arm.chord_angle_in_tool_deg)
-        chord = geo.box_corners[:, :2] @ [np.cos(a), np.sin(a)]
-        thick = geo.box_corners[:, :2] @ [-np.sin(a), np.cos(a)]
-        return np.ptp(chord), np.ptp(thick), geo.box_corners[:, 2].min(), geo.box_corners[:, 2].max()
-    att = Attachment(top_to_flange_mm=180, span_mm=250, chord_mm=100, thickness_mm=30)
-    c, t, z0, z1 = extents(att)
+    att = Attachment(top_to_flange_mm=180, span_mm=250, chord_mm=100, thickness_mm=30,
+                     flange_axis_from_le_mm=50)
+    box = box_in_lab(att)
+    # At rest: chord along the flow (x), thickness across (y), span down (z).
+    assert (box[:, 0].min(), box[:, 0].max()) == (pytest.approx(-50), pytest.approx(50))
+    assert (box[:, 1].min(), box[:, 1].max()) == (pytest.approx(-15), pytest.approx(15))
     # The box starts at the propulsor top (below the TCP at the load cell).
-    assert (c, t) == (pytest.approx(100), pytest.approx(30))
-    assert z0 == pytest.approx(180 - att.loadcell_to_flange_mm) and z1 - z0 == pytest.approx(250)
-    # Mounted at quarter chord: 75 % of the chord is on one side of the axis.
-    att.chord_overhang_fraction = 0.75
-    assert extents(att)[0] == pytest.approx(150)
+    top = -(180 - att.loadcell_to_flange_mm)
+    assert box[:, 2].max() == pytest.approx(top) and box[:, 2].min() == pytest.approx(top - 250)
+    # Mounted at quarter chord: the leading edge is 25 mm upstream of the
+    # flange axis and the trailing edge 75 mm downstream.
+    att.flange_axis_from_le_mm = 25.0
+    box = box_in_lab(att)
+    assert (box[:, 0].min(), box[:, 0].max()) == (pytest.approx(-25), pytest.approx(75))
+
+
+def test_rotation_axes_are_measured_from_the_leading_edge_corner():
+    att = Attachment()
+    geo = RigGeometry(RigConfig(), SafeZone(), att)
+    top = -(att.top_to_flange_mm - att.loadcell_to_flange_mm)      # propulsor top, below the TCP
+    assert np.allclose(geo.le_corner, [-att.flange_axis_from_le_mm, 0, top])
+    # Defaults: all three through the point where the flange axis meets the top.
+    a_roll, a_pitch, a_yaw = geo.rotation_axes()
+    assert np.allclose(a_roll[1:], [0, top])                       # y, z
+    assert np.allclose(a_pitch[[0, 2]], [0, top])                  # x, z
+    assert np.allclose(a_yaw[:2], [0, 0])                          # x, y
+    # Quarter-chord yaw axis, roll axis 20 mm above the top, pitch axis at mid-span.
+    att = Attachment(yaw_axis_x_mm=22.5, yaw_axis_y_mm=3.0, roll_axis_y_mm=-4.0,
+                     roll_axis_z_mm=20.0, pitch_axis_x_mm=60.0, pitch_axis_z_mm=-70.0)
+    a_roll, a_pitch, a_yaw = RigGeometry(RigConfig(), SafeZone(), att).rotation_axes()
+    assert np.allclose(a_yaw[:2], [-45 + 22.5, 3.0])
+    assert np.allclose(a_roll[1:], [-4.0, top + 20.0])
+    assert np.allclose(a_pitch[[0, 2]], [-45 + 60.0, top - 70.0])
+
+
+def test_axis_positions_change_what_is_checked():
+    """Yawing about the leading edge swings the whole propulsor and sting sideways."""
+    zone = roomy()
+    zone.y_max = zone.station_y + 115.0
+    case = make_case(yaw=DofMotion(60, 0.05))
+    centred = MotionChecker(RigConfig(), zone, Attachment())
+    assert centred.check_case(case).ok
+    forward = MotionChecker(RigConfig(), zone, Attachment(yaw_axis_x_mm=-60.0))
+    assert "far wall" in forward.check_case(case).summary()
+    # The checker's frame is the one the runner will use.
+    assert np.allclose(forward.frame().axes[2][:2], [-105.0, 0.0])
 
 
 def test_nonsense_settings_are_reported():
@@ -344,7 +436,7 @@ def test_go_to_position_check(checker):
     assert checker.check_goto([15, -10, 30, 20, -20, -60]) == []
     assert "exceeds" in checker.check_goto([70, 0, 0, 0, 0, -50])[0]
     assert "reach" in checker.check_goto([0, 0, 0, 0, 500, 0])[0]
-    assert "arm itself would enter the water" in checker.check_goto([0, 0, 0, 0, 0, -300])[0]
+    assert "too close to the water" in checker.check_goto([0, 0, 0, 0, 0, -300])[0]
 
 
 def test_rotation_in_place_is_simulated():

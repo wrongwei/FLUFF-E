@@ -26,8 +26,11 @@ def test_sketch_shows_the_dimensions_in_use():
                      "load cell: 133.35 mm (5.25 in)",
                      "top of the propulsor: 160 mm",
                      "span\n140 mm", "PLACEHOLDER",
-                     "looking downstream", "Plan view"):
+                     "looking downstream", "Plan view", "leading edge",
+                     "flange axis is\n    45 mm behind the leading edge"):
         assert expected in text
+    legend = [t.get_text() for t in fig.axes[0].get_legend().get_texts()]
+    assert legend[-3:] == ["roll axis (seen end-on)", "pitch axis", "yaw axis"]
     assert "above the water" in text                  # the neutral pose clears the water
 
 

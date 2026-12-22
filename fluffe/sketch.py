@@ -32,6 +32,7 @@ from .geometry import RigGeometry
 _INK, _MUTED, _DIM = "#191919", "#666666", "#257de0"
 _WATER, _WALL, _ARM, _ARM_LIGHT, _PROP = "#d6e9f8", "#4a4a4a", "#2f3b52", "#a9b4c6", "#f47230"
 _PARTS = ("base", "upper_arm", "forearm", "wrist")
+_AXIS = "#00917a"       # rotation axes
 
 
 def _inches(mm: float) -> str:
@@ -149,6 +150,15 @@ def draw_facility(rig: cfg.RigConfig, zone: cfg.SafeZone, att: cfg.Attachment):
     _draw_arm(ax, body_n, (1, 2), _ARM_LIGHT, False, "arm at the neutral pose")
     _draw_arm(ax, body_w, (1, 2), _ARM, True,
               "arm at the zero position\n(shaded: collision padding)")
+    # Rotation axes at the zero position. Roll (along x) is seen end-on.
+    tcp = geo.to_lab(water[:3])
+    a_roll, a_pitch, a_yaw = (tcp + a for a in geo.rotation_axes())
+    ax.plot(a_roll[1], a_roll[2], marker="o", mfc="none", mec=_AXIS, mew=1.6, ms=9,
+            ls="none", label="roll axis (seen end-on)")
+    ax.plot([a_pitch[1] - 95, a_pitch[1] + 95], [a_pitch[2]] * 2, color=_AXIS, lw=1.4,
+            ls="--", label="pitch axis")
+    ax.plot([a_yaw[1]] * 2, [a_yaw[2] + 60, a_yaw[2] - att.span_mm - 45], color=_AXIS,
+            lw=1.4, ls="-.", label="yaw axis")
     ax.plot(0, 0, marker="+", color=_INK, ms=12, mew=1.5)
     ax.annotate("origin: centre of the arm base", xy=(0, 0), xytext=(-110, -60),
                 fontsize=8, color=_INK, ha="left",
@@ -231,6 +241,16 @@ def draw_facility(rig: cfg.RigConfig, zone: cfg.SafeZone, att: cfg.Attachment):
                  f"y = {z.station_y:.1f} (midway between the walls)",
                  xy=(z.station_x, z.station_y), xytext=(z.station_x + 190, z.station_y + 150),
                  fontsize=8, color=_INK, arrowprops=dict(arrowstyle="->", color=_DIM, lw=1.0))
+    # Rotation axes seen from above: yaw end-on; and the leading edge.
+    top.plot([a_roll[0] - 120, a_roll[0] + 165], [a_roll[1]] * 2, color=_AXIS, lw=1.2,
+             ls=":")
+    top.plot([a_pitch[0]] * 2, [a_pitch[1] - 95, a_pitch[1] + 95], color=_AXIS, lw=1.2,
+             ls="--")
+    top.plot(a_yaw[0], a_yaw[1], marker="o", mfc="none", mec=_AXIS, mew=1.6, ms=9)
+    corner = tcp + geo.le_corner
+    top.annotate("leading edge\n(axes: roll ···  pitch - -  yaw o)", xy=(corner[0], corner[1]),
+                 xytext=(corner[0] - 420, corner[1] - 150), fontsize=8, color=_INK,
+                 arrowprops=dict(arrowstyle="->", color=_DIM, lw=1.0))
     top.annotate("", xy=(z.x_min + 330, lo + 70), xytext=(z.x_min + 60, lo + 70),
                  arrowprops=dict(arrowstyle="-|>", color="#3f78a8", lw=2.0))
     top.text(z.x_min + 60, lo + 95, "flow, +x", color="#3f78a8", fontsize=9)
@@ -262,8 +282,8 @@ def draw_facility(rig: cfg.RigConfig, zone: cfg.SafeZone, att: cfg.Attachment):
         f"1. Arm on the right-hand side facing downstream, so the test section is at +y.",
         f"2. {_mm(abs(near))} mm is from the arm-base centre to the INNER face of the near wall.",
         f"3. The ceiling is a flat surface {_mm(z.z_ceiling)} mm above the base plane, over the whole arm.",
-        f"4. Flange to load cell ({_mm(att.loadcell_to_flange_mm)} mm) is measured to the point the"
-        f" rotations pivot about.",
+        f"4. At rest the chord is along the flow, leading edge upstream; the arm's flange"
+        f" axis is\n    {_mm(att.flange_axis_from_le_mm)} mm behind the leading edge.",
         f"5. Streamwise limits (x min, x max) are placeholders: not given yet.",
         f"6. Arm links are padded to {rig.arm.link_radius_mm:g} mm radius, the sting to "
         f"{rig.arm.sting_radius_mm:g} mm; margin {m:g} mm everywhere.",

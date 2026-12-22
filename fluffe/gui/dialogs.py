@@ -44,7 +44,10 @@ class SketchDialog(QDialog):
 
 
 class _FormDialog(QDialog):
-    """Form of labelled number fields bound to attributes of `obj`."""
+    """
+    Form of labelled number fields bound to attributes of `obj`. A field
+    list entry (None, text) inserts a heading instead of a field.
+    """
 
     def __init__(self, title, intro, obj, fields, config_dir=None, parent=None):
         super().__init__(parent)
@@ -58,6 +61,12 @@ class _FormDialog(QDialog):
         layout.addWidget(note)
         self.form = QFormLayout()
         for name, label in fields:
+            if name is None:
+                heading = QLabel(label)
+                heading.setWordWrap(True)
+                heading.setStyleSheet("font-weight: bold; margin-top: 8px;")
+                self.form.addRow(heading)
+                continue
             spin = QDoubleSpinBox()
             spin.setRange(-10000.0, 10000.0)
             spin.setDecimals(2)
@@ -150,18 +159,34 @@ class AttachmentDialog(_FormDialog):
             "attached to it. These sizes are used by the safety check, and the "
             "top of the propulsor defines the zero of the plunge axis (top at "
             "the water surface).")
-        fields = [
+        sizes = [
             ("top_to_flange_mm", "Arm flange to the top of the propulsor"),
             ("span_mm", "Propulsor span"),
             ("chord_mm", "Propulsor maximum chord"),
             ("thickness_mm", "Propulsor maximum thickness"),
+            ("flange_axis_from_le_mm", "Leading edge to the arm's flange axis, along the chord"),
             ("loadcell_to_flange_mm", "Arm flange to the load cell"),
         ]
-        super().__init__("Attachment", intro, att, fields, config_dir, parent)
-        for spin in self._spins.values():
-            spin.setMinimum(0.0)
-        hint = QLabel("If the propulsor is mounted off-centre along its chord, set "
-                      "chord_overhang_fraction in config/attachment.json.")
+        axes = [
+            (None, "Rotation axes: where each one passes, measured from the top "
+                   "corner of the propulsor on its leading edge"),
+            ("roll_axis_y_mm", "Roll axis (parallel to x):  y"),
+            ("roll_axis_z_mm", "Roll axis:  z"),
+            ("pitch_axis_x_mm", "Pitch axis (parallel to y):  x"),
+            ("pitch_axis_z_mm", "Pitch axis:  z"),
+            ("yaw_axis_x_mm", "Yaw axis (parallel to z):  x"),
+            ("yaw_axis_y_mm", "Yaw axis:  y"),
+        ]
+        super().__init__("Attachment", intro, att, sizes + axes, config_dir, parent)
+        for name, _ in sizes:                   # sizes cannot be negative; positions can
+            self._spins[name].setMinimum(0.0)
+        hint = QLabel(
+            "Axis positions: x along the chord toward the trailing edge "
+            "(downstream), y across the thickness (to the left facing downstream), "
+            "z up, so a point down the span has negative z. The propulsor is taken "
+            "at rest: chord along the flow, leading edge upstream. Each rotation "
+            "is about its own axis; surge, sway and plunge move all three together. "
+            "The positions are written in the header of every data file.")
         hint.setWordWrap(True)
         hint.setStyleSheet("color: #666666;")
         self.extra.addWidget(hint)

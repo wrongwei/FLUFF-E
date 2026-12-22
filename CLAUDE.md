@@ -111,6 +111,14 @@ Extension points:
   walls), top at the water surface, unrotated. DoF values and static offsets
   are measured from it. Resting poses are always upright; mean rotations are
   ramped with the envelope.
+- **Rotation axes** are user settings in `attachment.json`, measured from the
+  top leading-edge corner (`RigGeometry.rotation_axes()` → `DofFrame(axes=)`).
+  At rest the chord is along the flow, leading edge upstream, by definition
+  of the calibrated rest yaw; the TCP stays at the load cell and merely
+  swings when an axis does not pass through it.
+- **The arm stays dry:** `body()["_arm_bottom"]` (padded links, rim of the
+  end flange) must stay `arm_water_clearance_mm` (50) above the water. Only
+  the sting, load cell and propulsor may be wetted.
 - **Facility** (arm on the right-hand side facing downstream): near wall at
   y = 228.1 mm, test section 24 in wide, wall tops 6.35 mm below the base
   plane, 31 7/8 in deep, 24 in of water, ceiling 603.25 mm above the base.

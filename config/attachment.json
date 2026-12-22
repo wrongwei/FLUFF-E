@@ -3,6 +3,12 @@
   "span_mm": 140.0,
   "chord_mm": 90.0,
   "thickness_mm": 20.0,
-  "chord_overhang_fraction": 0.5,
-  "loadcell_to_flange_mm": 133.35
+  "flange_axis_from_le_mm": 45.0,
+  "loadcell_to_flange_mm": 133.35,
+  "roll_axis_y_mm": 0.0,
+  "roll_axis_z_mm": 0.0,
+  "pitch_axis_x_mm": 45.0,
+  "pitch_axis_z_mm": 0.0,
+  "yaw_axis_x_mm": 45.0,
+  "yaw_axis_y_mm": 0.0
 }

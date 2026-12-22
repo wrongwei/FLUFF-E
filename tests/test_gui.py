@@ -386,13 +386,25 @@ def test_dialogs_write_back(app):
     assert zone.y_max == 700.0 and zone.confirmed is True
     att = cfg.Attachment()
     dialog = AttachmentDialog(att)
-    assert set(dialog._spins) == {"top_to_flange_mm", "span_mm", "chord_mm",
-                                  "thickness_mm", "loadcell_to_flange_mm"}
+    assert set(dialog._spins) == {
+        "top_to_flange_mm", "span_mm", "chord_mm", "thickness_mm",
+        "flange_axis_from_le_mm", "loadcell_to_flange_mm",
+        "roll_axis_y_mm", "roll_axis_z_mm", "pitch_axis_x_mm", "pitch_axis_z_mm",
+        "yaw_axis_x_mm", "yaw_axis_y_mm"}
     dialog._spins["span_mm"].setValue(250.0)
     dialog._spins["chord_mm"].setValue(110.0)
     dialog._spins["top_to_flange_mm"].setValue(175.0)
+    # Rotation axes, from the top corner on the leading edge (may be negative).
+    dialog._spins["yaw_axis_x_mm"].setValue(27.5)
+    dialog._spins["roll_axis_z_mm"].setValue(-40.0)
+    dialog._spins["pitch_axis_x_mm"].setValue(-10.25)
+    dialog._spins["span_mm"].setValue(-5.0)                  # sizes cannot be negative
+    assert dialog._spins["span_mm"].value() == 0.0
+    dialog._spins["span_mm"].setValue(250.0)
     dialog.apply()
     assert (att.span_mm, att.chord_mm, att.top_to_flange_mm) == (250.0, 110.0, 175.0)
+    assert (att.yaw_axis_x_mm, att.roll_axis_z_mm, att.pitch_axis_x_mm) == (27.5, -40.0, -10.25)
+    assert att.yaw_axis_y_mm == 0.0 and att.flange_axis_from_le_mm == 45.0
 
 
 def test_sketch_is_drawn_from_the_form_values(app, env):

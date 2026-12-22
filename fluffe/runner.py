@@ -1107,6 +1107,27 @@ class SeriesRunner(_ArmJob):
                   n_periods=rec.case.n_periods, zeroed=bool(np.any(rec.zero_volts)),
                   units=(cal.force_units, cal.torque_units))
 
+    def _propulsor_info(self) -> dict:
+        """Propulsor size and rotation-axis positions, for the file headers."""
+        a = self.att
+        return {
+            "propulsor_span_mm": a.span_mm,
+            "propulsor_chord_mm": a.chord_mm,
+            "propulsor_thickness_mm": a.thickness_mm,
+            "flange_to_propulsor_top_mm": a.top_to_flange_mm,
+            "flange_to_load_cell_mm": a.loadcell_to_flange_mm,
+            "flange_axis_from_le_mm": a.flange_axis_from_le_mm,    # le = leading edge
+            "rotation_axes": "positions from the top corner of the propulsor on its "
+                             "leading edge; x along the chord toward the trailing edge, "
+                             "y across the thickness (left facing downstream), z up",
+            "roll_axis_y_mm": a.roll_axis_y_mm,
+            "roll_axis_z_mm": a.roll_axis_z_mm,
+            "pitch_axis_x_mm": a.pitch_axis_x_mm,
+            "pitch_axis_z_mm": a.pitch_axis_z_mm,
+            "yaw_axis_x_mm": a.yaw_axis_x_mm,
+            "yaw_axis_y_mm": a.yaw_axis_y_mm,
+        }
+
     # ------------------------------------------------------------------
     # The oscillation itself
     # ------------------------------------------------------------------
@@ -1248,6 +1269,7 @@ class SeriesRunner(_ArmJob):
                                if self.rig_cfg.frame.yaw_axis == "body"
                                else "R = Rz(yaw) Ry(pitch) Rx(roll)"),
             "air_lift_mm": f"{lift:.3f}",
+            **self._propulsor_info(),
             "zero_position_arm_pose_xyz_rpy": " ".join(
                 f"{v:.3f}" for v in self.geo.zero_pose()),
             "tcp_offset_xyz_rpy": " ".join(f"{v:.3f}" for v in self.geo.tcp_offset),

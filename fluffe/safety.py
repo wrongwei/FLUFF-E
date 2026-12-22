@@ -11,7 +11,8 @@ every time step that
   * joint and TCP speeds and accelerations stay inside the configured limits,
   * no part of the arm, sting or propulsor leaves the safe zone (walls,
     floor, ceiling) or touches another part of the arm,
-  * the arm itself stays out of the water, and
+  * the arm itself stays a set clearance above the water (never immersed
+    or splashed), and
   * for runs in air, the propulsor stays clear of the water.
 
 A case that fails gets error flag 1 and is never sent to the arm. The runner
@@ -34,7 +35,6 @@ from .geometry import RigGeometry
 from .motion import DofFrame, MotionPlan
 
 _MOVING_PARTS = ("upper_arm", "forearm", "wrist", "sting", "propulsor")
-_ARM_PARTS = ("upper_arm", "forearm", "wrist", "_flange")
 # Pairs of parts that could physically meet.
 _SELF_PAIRS = [("wrist", "base"), ("wrist", "upper_arm"),
                ("sting", "base"), ("sting", "upper_arm"), ("sting", "forearm"),
@@ -115,9 +115,11 @@ class MotionChecker:
 
     def water_problem(self, body, in_air: bool):
         z = self.zone.water_surface_z
-        for name in _ARM_PARTS:
-            if (body[name][0][:, 2] < z + self.arm.arm_water_clearance_mm).any():
-                return "the arm itself would enter the water"
+        # Only the sting, load cell and propulsor may go near or into the
+        # water; the lowest point of the arm must keep its clearance.
+        if body["_arm_bottom"][0][0, 2] < z + self.arm.arm_water_clearance_mm:
+            return (f"the arm itself would come too close to the water (it must "
+                    f"stay {self.arm.arm_water_clearance_mm:g} mm above it)")
         if in_air and (body["propulsor"][0][:, 2] < z).any():
             return "the propulsor would touch the water during the run in air"
         return None
@@ -303,7 +305,8 @@ class MotionChecker:
 
     def frame(self, lift_mm: float = 0.0) -> DofFrame:
         """DoF values <-> arm poses, about the zero position (raised by `lift_mm`)."""
-        return DofFrame(self.rig.frame, self.geo.zero_pose(lift_mm))
+        return DofFrame(self.rig.frame, self.geo.zero_pose(lift_mm),
+                        self.geo.rotation_axes())
 
     def plan(self, case: Case, lift_mm: float = 0.0) -> MotionPlan:
         return MotionPlan(case, self.frame(lift_mm), self.rig.motion)

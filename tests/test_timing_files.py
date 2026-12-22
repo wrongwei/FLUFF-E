@@ -301,6 +301,17 @@ def test_mat_file_round_trip(tmp_path):
     assert m["arm"].actual.shape == (20, 6)
 
 
+def test_mat_file_accepts_long_header_names(tmp_path):
+    """A header key longer than MATLAB's old 31-character limit must not lose the file."""
+    rec = make_record()
+    long_key = "a_rather_long_header_name_of_forty_chars"
+    assert len(long_key) > 31
+    rec.info[long_key] = 12.5
+    m = loadmat(write_mat(rec, CAL, tmp_path / "x.mat"), squeeze_me=True,
+                struct_as_record=False)
+    assert getattr(m["header"], long_key) == 12.5
+
+
 def test_calibration_matches_the_cal_file():
     assert CAL.serial == "FT75200" and CAL.force_units == "N"
     assert CAL.matrix[2, 0] == pytest.approx(10.64223)       # Fz row, gauge 0

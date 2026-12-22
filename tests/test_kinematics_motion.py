@@ -243,3 +243,83 @@ def test_one_period_spans_the_lowest_frequency():
     plan = make_plan(yaw=DofMotion(10, 2.0), sway=DofMotion(5, 0.5))
     t, d = plan.one_period()
     assert t[-1] == pytest.approx(2.0) and d.shape == (len(t), 6)
+
+
+# ---------------------------------------------------------------- rotation axes
+AXES = (np.array([0.0, 12.0, -30.0]),      # roll axis  (parallel to x): y, z matter
+        np.array([25.0, 0.0, -80.0]),      # pitch axis (parallel to y): x, z matter
+        np.array([-20.0, 6.0, 0.0]))       # yaw axis   (parallel to z): x, y matter
+
+
+def body_point(frame, values, X):
+    """Where the propulsor point X (lab axes, relative to the TCP at rest) ends up,
+    in lab axes relative to the TCP's rest position."""
+    R_body = frame.rotation(values)[0] @ kin.rpy_to_matrix(EQ[3:]).T    # base frame
+    world = frame.position(values)[0] + R_body @ (frame.L @ X)
+    return frame.L.T @ (world - EQ[:3])
+
+
+def test_default_axes_pass_through_the_tcp():
+    plain, zero = DofFrame(FrameConfig(), EQ), DofFrame(FrameConfig(), EQ, (np.zeros(3),) * 3)
+    v = values(roll=20, pitch=-15, yaw=40, surge=5, sway=-7, plunge=9)
+    assert np.allclose(plain.to_pose(v), zero.to_pose(v))
+    assert np.allclose(plain.to_pose(values(roll=20, yaw=40))[:3], EQ[:3])   # TCP stays put
+
+
+def test_each_rotation_is_about_its_own_axis():
+    f = DofFrame(FrameConfig(), EQ, AXES)
+    a_roll, a_pitch, a_yaw = AXES
+    along = {"roll": [1, 0, 0], "pitch": [0, 1, 0], "yaw": [0, 0, 1]}
+    for name, A in (("roll", a_roll), ("pitch", a_pitch), ("yaw", a_yaw)):
+        v = values(**{name: 35.0})
+        # Every point of the axis stays where it was...
+        for s in (-50.0, 0.0, 70.0):
+            P = A + s * np.array(along[name], dtype=float)
+            assert np.allclose(body_point(f, v, P), P, atol=1e-9), name
+        # ...and a point off the axis moves on a circle around it.
+        Q = A + np.array([13.0, 17.0, 19.0])
+        moved = body_point(f, v, Q)
+        assert not np.allclose(moved, Q, atol=1.0)
+        off = lambda p: np.linalg.norm(np.cross(p - A, along[name]))
+        assert off(moved) == pytest.approx(off(Q))
+    # The TCP is not on the yaw axis, so yawing swings it sideways.
+    assert np.linalg.norm(f.to_pose(values(yaw=35))[:3] - EQ[:3]) > 5.0
+
+
+@pytest.mark.parametrize("yaw_axis", ["body", "lab"])
+def test_combined_rotations_form_a_gimbal(yaw_axis):
+    f = DofFrame(FrameConfig(yaw_axis=yaw_axis), EQ, AXES)
+    a_roll, a_pitch, a_yaw = AXES
+    roll, pitch, yaw = 18.0, -12.0, 27.0
+    Rx = Rotation.from_euler("x", roll, degrees=True).as_matrix()
+    Ry = Rotation.from_euler("y", pitch, degrees=True).as_matrix()
+    Rz = Rotation.from_euler("z", yaw, degrees=True).as_matrix()
+    about = lambda R, A: (lambda X: A + R @ (X - A))
+    t_roll, t_pitch, t_yaw = about(Rx, a_roll), about(Ry, a_pitch), about(Rz, a_yaw)
+    X = np.array([40.0, -15.0, -120.0])
+    shift = np.array([3.0, -4.0, 5.0])
+    if yaw_axis == "body":      # roll axis fixed in the lab, yaw axis carried by both
+        expected = t_roll(t_pitch(t_yaw(X))) + shift
+    else:                       # yaw axis fixed in the lab, roll axis carried by both
+        expected = t_yaw(t_pitch(t_roll(X))) + shift
+    v = values(roll=roll, pitch=pitch, yaw=yaw, surge=3, sway=-4, plunge=5)
+    assert np.allclose(body_point(f, v, X), expected, atol=1e-9)
+
+
+@pytest.mark.parametrize("yaw_axis", ["body", "lab"])
+def test_pose_round_trip_with_offset_axes(yaw_axis):
+    f = DofFrame(FrameConfig(yaw_axis=yaw_axis), EQ, AXES)
+    rng = np.random.default_rng(2)
+    v = rng.uniform(-1, 1, (40, 6)) * [30, 30, 40, 80, 80, 80]
+    assert np.allclose(f.from_pose(f.to_pose(v)), v, atol=1e-8)
+    assert np.allclose(f.from_pose(f.to_pose(v[5])), v[5], atol=1e-8)
+
+
+def test_plan_with_offset_axes_still_rests_upright():
+    case = Case(1, n_periods=4, n_startup=2)
+    case.dofs["yaw"] = DofMotion(10, 1.0, mean=8)
+    plan = MotionPlan(case, DofFrame(FrameConfig(), EQ, AXES), MotionConfig())
+    assert np.allclose(plan.rest_pose(), EQ)                 # no rotation, no swing
+    mid = plan.pose(plan.t_startup + 0.25)                   # yaw = 18 deg
+    assert np.allclose(plan.frame.from_pose(mid), [0, 0, 18, 0, 0, 0], atol=1e-8)
+    assert np.linalg.norm(mid[:3] - EQ[:3]) > 3.0            # the TCP has swung

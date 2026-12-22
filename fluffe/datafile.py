@@ -168,7 +168,9 @@ def write_mat(rec: RunRecord, cal: Calibration, path) -> Path:
     }
     tmp = path.with_suffix(".mat.part")
     with open(tmp, "wb") as f:
-        savemat(f, data, do_compression=True, oned_as="column")
+        # long_field_names: header keys may exceed MATLAB's old 31-character
+        # limit (up to 63 are allowed); a long name must never cost a file.
+        savemat(f, data, do_compression=True, oned_as="column", long_field_names=True)
     os.replace(tmp, path)
     return path
 

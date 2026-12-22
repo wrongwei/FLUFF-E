@@ -34,8 +34,14 @@ Rotation convention. Simultaneous rotations are composed, by default, as
 
 so roll is about the fixed streamwise axis, pitch tilts fore-aft, and yaw is
 always about the propulsor's own span axis. rig.json -> frame.yaw_axis = "lab"
-selects the reverse order (yaw about the fixed vertical). All rotations pivot
-about the TCP.
+selects the reverse order (yaw about the fixed vertical).
+
+Rotation axes. Each rotation is about an axis parallel to lab x, y or z that
+passes through a chosen point of the propulsor (attachment.json). The axes
+form a gimbal: with the default order the roll axis is fixed in the lab, the
+pitch axis is carried by the roll, and the yaw axis by both. Surge, sway and
+plunge translate the whole gimbal. If no axes are given, all three pass
+through the TCP.
 
 Time convention. tau = 0 is the start of the start-up ramp. The phase of
 every DoF is referenced to the START OF THE MEASUREMENT (tau = t_startup),
@@ -63,9 +69,15 @@ _SEQUENCES = {"body": ("zyx", [2, 1, 0]), "lab": ("xyz", [0, 1, 2])}
 
 
 class DofFrame:
-    """DoF values <-> TCP pose. `eq_pose` is the pose at which every DoF is 0."""
+    """
+    DoF values <-> TCP pose. `eq_pose` is the pose at which every DoF is 0.
+    `axes` = (roll, pitch, yaw): a point on each rotation axis, in lab axes
+    relative to the TCP at eq_pose (default: all three through the TCP).
+    """
 
-    def __init__(self, frame: FrameConfig, eq_pose):
+    def __init__(self, frame: FrameConfig, eq_pose, axes=None):
+        self.axes = None if axes is None else tuple(
+            np.asarray(a, dtype=float) for a in axes)
         self.eq_pose = np.asarray(eq_pose, dtype=float)     # arm base frame
         self.p_eq = self.eq_pose[:3]
         self.R_eq = rpy_to_matrix(self.eq_pose[3:])
@@ -82,10 +94,30 @@ class DofFrame:
         R_lab = Rotation.from_euler(self._seq, v[:, self._cols], degrees=True).as_matrix()
         return self.L @ R_lab @ self.L.T @ self.R_eq
 
+    def _swing(self, v) -> np.ndarray:
+        """
+        Displacement of the TCP (n, 3, lab axes) caused by rotating about
+        axes that do not pass through it. With T_a(X) = A_a + R_a (X - A_a)
+        for each axis, the TCP (X = 0) goes to T_roll(T_pitch(T_yaw(0))) in
+        the default order, and the reverse composition in the "lab" order.
+        """
+        if self.axes is None:
+            return np.zeros((len(v), 3))
+        rot = {name: Rotation.from_euler(name, v[:, i:i + 1], degrees=True)
+               for i, name in enumerate("xyz")}
+        a_roll, a_pitch, a_yaw = self.axes
+        if self._seq == "zyx":      # R = Rx . Ry . Rz : roll outermost
+            outer, mid, inner = ("x", a_roll), ("y", a_pitch), ("z", a_yaw)
+        else:                       # R = Rz . Ry . Rx : yaw outermost
+            outer, mid, inner = ("z", a_yaw), ("y", a_pitch), ("x", a_roll)
+        (n_o, A_o), (n_m, A_m), (n_i, A_i) = outer, mid, inner
+        inside = (A_i - A_m) - rot[n_i].apply(A_i)
+        return A_o + rot[n_o].apply((A_m - A_o) + rot[n_m].apply(inside))
+
     def position(self, values) -> np.ndarray:
         """DoF values (n, 6) -> TCP positions (n, 3), base frame."""
         v = np.atleast_2d(values)
-        return self.p_eq + v[:, 3:6] @ self.L.T
+        return self.p_eq + (v[:, 3:6] + self._swing(v)) @ self.L.T
 
     def to_pose(self, values, rpy_reference=None) -> np.ndarray:
         """
@@ -112,7 +144,7 @@ class DofFrame:
         e = Rotation.from_matrix(R_lab).as_euler(self._seq, degrees=True)
         rot = np.empty_like(e)
         rot[:, self._cols] = e
-        trans = (p[:, :3] - self.p_eq) @ self.L
+        trans = (p[:, :3] - self.p_eq) @ self.L - self._swing(rot)
         out = np.column_stack([rot, trans])
         return out[0] if np.ndim(poses) == 1 else out
 

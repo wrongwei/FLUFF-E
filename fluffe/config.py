@@ -129,17 +129,32 @@ class Attachment:
     carrying the load cell, then the propulsor.
 
     For collision checks the propulsor is a box: span (downward) x chord
-    (streamwise at rest) x thickness, centred on the flange axis. If it is
-    mounted off-centre along the chord, raise `chord_overhang_fraction` to
-    the larger fraction of the chord on one side of the axis (0.5 = mounted
-    at mid-chord, 0.75 = at quarter chord); the box grows to cover it.
+    (streamwise at rest, leading edge upstream) x thickness, centred on the
+    flange axis across its thickness. `flange_axis_from_le_mm` says where
+    along the chord the flange axis crosses it.
+
+    Rotation axes. Roll, pitch and yaw are rotations about axes parallel to
+    lab x, y and z. Where each axis sits is given relative to the top corner
+    of the propulsor on its leading edge, in propulsor coordinates at rest:
+        x  along the chord, toward the trailing edge (downstream)
+        y  across the thickness, to the left facing downstream
+        z  up (negative = down the span)
+    An axis needs only the two coordinates perpendicular to it. The defaults
+    put all three through the point where the flange axis meets the top of
+    the propulsor.
     """
     top_to_flange_mm: float = 160.0       # arm flange -> top of the propulsor
     span_mm: float = 140.0                # propulsor span (below its top)
     chord_mm: float = 90.0                # maximum chord
     thickness_mm: float = 20.0            # maximum thickness
-    chord_overhang_fraction: float = 0.5
+    flange_axis_from_le_mm: float = 45.0  # leading edge -> flange axis, along the chord
     loadcell_to_flange_mm: float = _inch(5.25)   # arm flange -> load cell, 133.35
+    roll_axis_y_mm: float = 0.0           # roll axis (parallel to x): y, z
+    roll_axis_z_mm: float = 0.0
+    pitch_axis_x_mm: float = 45.0         # pitch axis (parallel to y): x, z
+    pitch_axis_z_mm: float = 0.0
+    yaw_axis_x_mm: float = 45.0           # yaw axis (parallel to z): x, y
+    yaw_axis_y_mm: float = 0.0
 
 
 # ----------------------------------------------------------------------
@@ -175,18 +190,13 @@ class FrameConfig:
 @dataclass
 class ArmConfig:
     ip: str = "192.168.1.235"
-    # Tool frame: TCP sits on the flange axis at the load cell (plus
-    # pivot_below_loadcell_mm); tool_yaw_deg is the TCP-offset yaw already
-    # used by the existing rig scripts.
+    # Tool frame: TCP sits on the flange axis at the load cell; tool_yaw_deg
+    # is the TCP-offset yaw already used by the existing rig scripts.
     tool_yaw_deg: float = 142.2
-    # Direction of the propulsor chord, as a rotation about tool z from
-    # tool x. 54.9 deg = load-cell +x on this rig.
-    chord_angle_in_tool_deg: float = 54.9
-    # Rotations pivot about the TCP. 0 puts the pivot at the load cell.
-    pivot_below_loadcell_mm: float = 0.0
     # TCP orientation at rest, as the controller's [roll, pitch, yaw] in the
     # ARM BASE frame: tool pointing straight down, yaw = calibrated zero
-    # angle of attack.
+    # angle of attack. At rest the propulsor's chord is, by that definition,
+    # along the flow with its leading edge upstream.
     equilibrium_rpy_deg: list = field(default_factory=lambda: [180.0, 0.0, 147.67])
     # Joint angles used to seed the simulation when the real arm's angles
     # are not available (elbow-up, tool-down posture near the station).
@@ -206,7 +216,10 @@ class ArmConfig:
     auto_recover_after_error: bool = True  # return to neutral after an arm fault
 
     air_clearance_mm: float = 40.0        # propulsor/load cell above water when raised
-    arm_water_clearance_mm: float = 40.0  # arm flange must stay this far above water
+    # No part of the arm (padded links, rim of the end flange) may come
+    # closer to the water than this, so it is never immersed or splashed.
+    arm_water_clearance_mm: float = 50.0
+    flange_radius_mm: float = 40.0        # radius of the arm's last link / end flange
 
     # Collision model: capsules around the arm links and the sting.
     link_radius_mm: float = 65.0
