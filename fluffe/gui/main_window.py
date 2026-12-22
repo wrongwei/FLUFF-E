@@ -2,10 +2,13 @@
 main_window.py -- the FLUFF-E window.
 
 The window never touches hardware. Start, Zero load cell, Go to position,
-Return to neutral and Set flume speed each hand a request to a RunnerHandle
-(a separate process); a timer then polls the handle for events and updates the table,
+Return to neutral, Set flume speed and Neutral position each hand a request
+to a RunnerHandle (a separate process); a timer then polls the handle for events and updates the table,
 status box, progress bar, graphs and log. Stop and E-STOP only set flags that
 the running job acts on.
+
+Every log line is also appended to logs/fluffe_YYYY-MM-DD.log beside the
+config folder, so an error can still be read after the window is closed.
 """
 
 from __future__ import annotations
@@ -26,8 +29,8 @@ from ..cases import CaseSheet, CaseError, write_template
 from ..estimate import SeriesOptions, series_seconds
 from ..geometry import RigGeometry
 from ..flume import setting_to_speed
-from ..runner import (FlumeRequest, MoveRequest, SeriesRequest, ZeroRequest,
-                      describe_position)
+from ..runner import (FlumeRequest, MoveRequest, NeutralRequest, SeriesRequest,
+                      ZeroRequest, describe_position)
 from ..runner_process import RunnerHandle
 from ..safety import MotionChecker
 from ..series import SeriesFolder, clean_addendum
@@ -37,7 +40,7 @@ from .widgets import CaseTable, LogTable, PenguinProgress
 
 _SHEET_FILTER = "Spreadsheets (*.xlsx *.csv)"
 _JOB_TITLES = {"series": "Series ended", "zero": "Zero load cell", "move": "Arm move",
-               "flume": "Flume"}
+               "flume": "Flume", "neutral": "Neutral position"}
 
 
 def _hms(seconds: float) -> str:
@@ -213,6 +216,10 @@ class MainWindow(QMainWindow):
         self.zero_clear.setToolTip("Forget the zero: record loads without offsets")
         self.zone_btn = QPushButton("Safe zone...")
         self.att_btn = QPushButton("Attachment...")
+        self.neutral_pos_btn = QPushButton("Neutral position...")
+        self.neutral_pos_btn.setToolTip(
+            "Show where the arm parks, and make the arm's current position the "
+            "neutral position")
         for row, (label, field, box) in enumerate((
                 ("Wait between cases", self.wait_spin, self.inertial_box),
                 ("Sampling rate", self.rate_spin, self.dry_box),
@@ -228,6 +235,8 @@ class MainWindow(QMainWindow):
         grid.addWidget(self.sim_box, 3, 2)
         grid.addWidget(self.zone_btn, 4, 0)
         grid.addWidget(self.att_btn, 4, 1)
+        grid.addWidget(self.neutral_pos_btn, 4, 2)
+        self.neutral_pos_btn.clicked.connect(self._neutral_position)
         grid.setColumnStretch(1, 1)
         self.zone_btn.clicked.connect(self._edit_zone)
         self.att_btn.clicked.connect(self._edit_attachment)
@@ -365,7 +374,20 @@ class MainWindow(QMainWindow):
         cfg.save(s, self.config_dir)
 
     def _info(self, level, message, case=None):
-        self.log.add(dt.datetime.now().strftime("%H:%M:%S"), case, level, message)
+        self._log_line(dt.datetime.now().strftime("%H:%M:%S"), case, level, message)
+
+    def _log_line(self, time_text, case, level, message):
+        """Show a log line and append it to today's log file."""
+        self.log.add(time_text, case, level, message)
+        try:
+            folder = Path(self.config_dir or cfg.CONFIG_DIR).parent / "logs"
+            folder.mkdir(parents=True, exist_ok=True)
+            with open(folder / f"fluffe_{dt.date.today():%Y-%m-%d}.log", "a",
+                      encoding="utf-8") as f:
+                number = "" if case is None else f"{case:04d}"
+                f.write(f"{time_text}\t{number}\t{level}\t{message}\n")
+        except OSError:
+            pass                        # a full or read-only disk must not stop a run
 
     # ------------------------------------------------------------------
     # Spreadsheet
@@ -606,8 +628,8 @@ class MainWindow(QMainWindow):
         for w in (self.browse_sheet, self.template_btn, self.browse_out,
                   self.wait_spin, self.rate_spin, self.addendum_edit,
                   self.inertial_box, self.dry_box, self.auto_zero_box,
-                  self.sim_box, self.zone_btn, self.att_btn, self.zero_btn,
-                  self.goto_btn, self.neutral_btn, self.flume_btn):
+                  self.sim_box, self.zone_btn, self.att_btn, self.neutral_pos_btn,
+                  self.zero_btn, self.goto_btn, self.neutral_btn, self.flume_btn):
             w.setEnabled(not running)
         self.zero_clear.setEnabled(not running and self.zero is not None)
         for w in (self.reload_btn, self.save_btn, self.add_btn, self.dup_btn,
@@ -768,6 +790,71 @@ class MainWindow(QMainWindow):
             target=None, simulate=self.sim_box.isChecked(),
             config_dir=self._config_arg()))
 
+    # ------------------------------------------------------------------
+    # Neutral position
+    # ------------------------------------------------------------------
+    def _reload_rig(self):
+        """rig.json changed on disk (the neutral position lives there)."""
+        self.rig_cfg = cfg.load(cfg.RigConfig, self.config_dir)
+        self._geo = None
+        self._update_estimate()
+
+    def describe_neutral(self) -> str:
+        try:
+            geo = self._geometry()
+            x, y, z = geo.to_lab(geo.neutral_pose()[:3])
+            tip = geo.tip_immersion_at_neutral_mm()
+        except Exception as e:
+            return f"The neutral position cannot be worked out from the settings: {e}"
+        source = ("It was set from the arm's position." if geo.neutral_is_taught else
+                  "This is the default: straight above the zero position, high enough "
+                  "for the propulsor to clear the water, or as high as the ceiling "
+                  "allows.")
+        tip_text = (f"{-tip:.0f} mm above the water" if tip <= 0
+                    else f"{tip:.0f} mm UNDER water")
+        return (f"The arm parks with the load cell at x {x:.0f}, y {y:.0f}, z {z:.0f} mm "
+                f"(lab frame), propulsor upright, its tip {tip_text}. {source}")
+
+    def _ask_neutral_choice(self):
+        """Show the neutral position. Returns "teach", "default" or None."""
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Information)
+        box.setWindowTitle("Neutral position")
+        box.setText(self.describe_neutral())
+        box.setInformativeText(
+            "The neutral position is where the arm starts from, returns to after "
+            "a series, and goes when stopped.\n\n"
+            "'Use the arm's current position' reads where the arm is now and, if "
+            "the safety checks accept it, parks there from now on. The arm is not "
+            "moved. The propulsor must be upright.")
+        teach = box.addButton("Use the arm's current position", QMessageBox.AcceptRole)
+        default = box.addButton("Use the default", QMessageBox.ResetRole)
+        box.addButton(QMessageBox.Close)
+        box.exec()
+        if box.clickedButton() is teach:
+            return "teach"
+        if box.clickedButton() is default:
+            return "default"
+        return None
+
+    def _neutral_position(self):
+        if self.running:
+            return
+        choice = self._ask_neutral_choice()
+        if choice == "default":
+            rig = cfg.load(cfg.RigConfig, self.config_dir)
+            rig.arm.neutral_joints_deg = None
+            cfg.save(rig, self.config_dir)
+            self._reload_rig()
+            self._info("info", "Neutral position back to the default. "
+                               + self.describe_neutral())
+        elif choice == "teach" and self._ready_for_hardware():
+            self._store_state()
+            self._info("info", "Neutral position: reading where the arm is"
+                       + (" (SIMULATED hardware)." if self.sim_box.isChecked() else "."))
+            self._launch("neutral", NeutralRequest(
+                simulate=self.sim_box.isChecked(), config_dir=self._config_arg()))
+
     def _ask_motor_hz(self):
         """Ask for a pump motor speed. Returns Hz, or None if cancelled."""
         flume = self.rig_cfg.flume
@@ -834,7 +921,7 @@ class MainWindow(QMainWindow):
             self._in_poll = False
 
     def _ev_log(self, d):
-        self.log.add(d["time"], d["case"], d["level"], d["message"])
+        self._log_line(d["time"], d["case"], d["level"], d["message"])
 
     def _ev_status(self, d):
         prefix = f"Case {d['case']:04d}: " if d.get("case") else ""
@@ -884,6 +971,8 @@ class MainWindow(QMainWindow):
         if d["outcome"] in ("error", "estop"):
             QMessageBox.warning(self, _JOB_TITLES.get(job, "Ended"),
                                 d["message"] or d["outcome"])
+        if job == "neutral":
+            self._reload_rig()
         self._update_estimate()
         if job == "series":
             self.eta_label.setText(f"Last series ran {_hms(elapsed)}")

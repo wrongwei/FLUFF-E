@@ -141,7 +141,8 @@ def draw_facility(rig: cfg.RigConfig, zone: cfg.SafeZone, att: cfg.Attachment):
     ax.plot([lo + m, lo + m, hi - m, hi - m],
             [z.z_wall_top, z.z_floor + m, z.z_floor + m, z.z_wall_top],
             color=_DIM, lw=0.8, ls=":")
-    ax.plot([x_left, x_right], [z.z_ceiling - m] * 2, color=_DIM, lw=0.8, ls=":")
+    ax.plot([x_left, x_right], [z.z_ceiling - z.ceiling_margin_mm] * 2, color=_DIM,
+            lw=0.8, ls=":")
     ax.text(hi - m - 6, z.z_floor + m + 8, f"keep-in limit ({m:g} mm margin)",
             color=_DIM, fontsize=7.5, ha="left", va="bottom")
     ax.text(hi - 40, z.water_surface_z - 30, "water", color="#3f78a8", fontsize=9,
@@ -276,7 +277,7 @@ def draw_facility(rig: cfg.RigConfig, zone: cfg.SafeZone, att: cfg.Attachment):
     if body_n is not None:
         reach = max(body_n[k][0][:, 2].max() for k in _PARTS[1:]) + rig.arm.link_radius_mm
         park += (f"; padded arm reaches z = {reach:.0f} mm\n    (keep-in limit under "
-                 f"the ceiling: {z.z_ceiling - m:.0f} mm).")
+                 f"the ceiling: {z.z_ceiling - z.ceiling_margin_mm:.0f} mm).")
     notes = [
         "Assumptions to check",
         f"1. Arm on the right-hand side facing downstream, so the test section is at +y.",
@@ -286,7 +287,8 @@ def draw_facility(rig: cfg.RigConfig, zone: cfg.SafeZone, att: cfg.Attachment):
         f" axis is\n    {_mm(att.flange_axis_from_le_mm)} mm behind the leading edge.",
         f"5. Streamwise limits (x min, x max) are placeholders: not given yet.",
         f"6. Arm links are padded to {rig.arm.link_radius_mm:g} mm radius, the sting to "
-        f"{rig.arm.sting_radius_mm:g} mm; margin {m:g} mm everywhere.",
+        f"{rig.arm.sting_radius_mm:g} mm; margin {m:g} mm ({z.ceiling_margin_mm:g} mm below "
+        f"the ceiling).",
         park,
     ]
     fig.text(0.60, 0.33, "\n".join(notes), color=_INK, fontsize=8.6, va="top",

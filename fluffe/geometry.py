@@ -17,6 +17,8 @@ quantities the rest of the code needs:
                   as the arm can go (`neutral_shortfall_mm` says by how much
                   the propulsor then stays immersed)
         dry       raised just far enough to lift the load cell out
+    The neutral pose can instead be a position the user has set from the arm
+    (rig.json -> arm.neutral_joints_deg); it is upright but may be anywhere.
   * a sphere-chain collision model of the arm and sting, and a box for the
     propulsor
 
@@ -83,7 +85,7 @@ class RigGeometry:
         self.box_points = np.vstack([
             _densify(np.array([self.box_corners[i], self.box_corners[i + 1]]))
             for i in range(0, 8, 2)])
-        self._neutral_z = None          # found on first use (needs the arm model)
+        self._neutral = None            # found on first use (needs the arm model)
 
     def problems(self) -> list:
         """Settings that make no physical sense (checked before anything else)."""
@@ -148,7 +150,7 @@ class RigGeometry:
         frames = kin.joint_frames(q)
         top = max(pts[:, 2].max() for pts in kin.link_points(frames)[1:])
         return (top + self.rig.arm.link_radius_mm
-                <= self.zone.z_ceiling - self.zone.margin_mm)
+                <= self.zone.z_ceiling - self.zone.ceiling_margin_mm)
 
     def _find_neutral_z(self) -> float:
         """
@@ -172,14 +174,24 @@ class RigGeometry:
             z = min(target, z + _PARK_STEP_MM)
         return best
 
+    @property
+    def neutral_is_taught(self) -> bool:
+        """True if the user set the neutral position from the arm."""
+        return self.rig.arm.neutral_joints_deg is not None
+
     def neutral_pose(self) -> np.ndarray:
         """
-        Parked: propulsor hanging fully out of the water, centred in the test
-        section. If the ceiling does not allow that, as high as the arm goes.
+        Parked. Default: propulsor hanging fully out of the water, centred in
+        the test section; if the ceiling does not allow that, as high as the
+        arm goes. Or the position the user set from the arm (always upright).
         """
-        if self._neutral_z is None:
-            self._neutral_z = self._find_neutral_z()
-        return self._pose_at(self._neutral_z)
+        if self._neutral is None:
+            if self.neutral_is_taught:
+                q = np.radians(self.rig.arm.neutral_joints_deg)
+                self._neutral = np.array([*kin.forward(q, self.tool)[:3, 3], *self.rpy])
+            else:
+                self._neutral = self._pose_at(self._find_neutral_z())
+        return self._neutral.copy()
 
     @property
     def neutral_shortfall_mm(self) -> float:
@@ -212,10 +224,14 @@ class RigGeometry:
         return bool(np.linalg.norm(pose[:2] - ref[:2]) <= tol_mm and d_ang <= tol_deg)
 
     def dry_pose(self) -> np.ndarray:
-        """Load cell one air clearance above the free surface (never above neutral)."""
-        return self._pose_at(min(self.neutral_pose()[2],
-                                 self.zone.water_surface_z
-                                 + self.rig.arm.air_clearance_mm))
+        """
+        Load cell one air clearance above the free surface, on the station
+        line (never above the default neutral pose, which is on that line).
+        """
+        z = self.zone.water_surface_z + self.rig.arm.air_clearance_mm
+        if not self.neutral_is_taught:
+            z = min(z, self.neutral_pose()[2])
+        return self._pose_at(z)
 
     def air_lift(self, lowest_point_mm: float) -> float:
         """

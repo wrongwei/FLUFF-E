@@ -26,9 +26,11 @@ import threading
 import time
 
 from .runner import (Control, FlumeRequest, FlumeRunner, MoveRequest, MoveRunner,
-                     SeriesRunner, ZeroRequest, ZeroRunner)
+                     NeutralRequest, NeutralRunner, SeriesRunner, ZeroRequest,
+                     ZeroRunner)
 
-_JOBS = {ZeroRequest: ZeroRunner, MoveRequest: MoveRunner, FlumeRequest: FlumeRunner}
+_JOBS = {ZeroRequest: ZeroRunner, MoveRequest: MoveRunner, FlumeRequest: FlumeRunner,
+         NeutralRequest: NeutralRunner}
 
 
 def _serve(request, events, commands, stop, estop, watch_parent):

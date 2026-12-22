@@ -348,6 +348,47 @@ def test_estop_during_a_series_goes_to_the_running_job(app, window, monkeypatch)
     assert window.sheet.get_flag(0, "error") == 2
 
 
+def test_neutral_position_button(app, window, env, monkeypatch):
+    text = window.describe_neutral()
+    assert "load cell at x 0, y 533, z " in text and "This is the default" in text
+    assert "above the water" in text
+    # Closing the dialog does nothing.
+    monkeypatch.setattr(MainWindow, "_ask_neutral_choice", lambda self: None)
+    window._neutral_position()
+    assert not window.running
+    # "Use the arm's current position": a job that reads the arm and saves.
+    captured = []
+    real_start = window.handle.start
+    window.handle.start = lambda request: (captured.append(request), real_start(request))[1]
+    monkeypatch.setattr(MainWindow, "_ask_neutral_choice", lambda self: "teach")
+    window._neutral_position()
+    assert window.running and window.job == "neutral"
+    pump(app, lambda: not window.running)
+    assert type(captured[0]).__name__ == "NeutralRequest" and captured[0].simulate
+    assert "Neutral position set to where the arm is now" in window.status_box.toPlainText()
+    assert cfg.load(cfg.RigConfig, env.config_dir).arm.neutral_joints_deg is not None
+    # The window picked up the change (the estimate uses the new geometry).
+    assert window.rig_cfg.arm.neutral_joints_deg is not None
+    assert "It was set from the arm's position." in window.describe_neutral()
+    # "Use the default" just clears the setting.
+    monkeypatch.setattr(MainWindow, "_ask_neutral_choice", lambda self: "default")
+    window._neutral_position()
+    assert not window.running and len(captured) == 1
+    assert cfg.load(cfg.RigConfig, env.config_dir).arm.neutral_joints_deg is None
+    assert "This is the default" in window.describe_neutral()
+
+
+def test_log_is_also_written_to_a_file(app, window, env):
+    window._info("warning", "something worth keeping", case=3)
+    window._ev_log({"time": "12:34:56", "case": None, "level": "error",
+                    "message": "Cannot move safely from the arm's current position"})
+    (log_file,) = (env.tmp / "logs").glob("fluffe_*.log")
+    lines = log_file.read_text(encoding="utf-8").splitlines()
+    assert lines[0].endswith("\tinfo\tLoaded series.xlsx: 3 case(s).")
+    assert lines[-2].split("\t")[1:] == ["0003", "warning", "something worth keeping"]
+    assert lines[-1] == "12:34:56\t\terror\tCannot move safely from the arm's current position"
+
+
 def test_real_hardware_needs_a_confirmed_safe_zone(app, window):
     """Nothing is launched for Start or the manual moves while unconfirmed."""
     started = []
@@ -380,6 +421,8 @@ def test_dialogs_write_back(app):
     zone = cfg.SafeZone()
     dialog = SafeZoneDialog(zone)
     assert dialog._spins["z_ceiling"].value() == 603.25      # two decimals kept
+    assert dialog._spins["ceiling_margin_mm"].value() == 5.0
+    assert dialog._spins["margin_mm"].value() == 20.0
     dialog._spins["y_max"].setValue(700.0)
     dialog.confirm.setChecked(True)
     dialog.apply()

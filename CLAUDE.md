@@ -127,8 +127,18 @@ Extension points:
 - **The ceiling is low.** With the arm links padded to 65 mm it limits the
   neutral height: `RigGeometry.neutral_pose()` is clamped to the highest
   reachable park height and `MotionChecker.warnings()` reports the shortfall.
-  In-air runs often do not fit. Do not "fix" this by shrinking padding or
-  margin without a measurement from the user.
+  Tall in-air runs do not fit. The ceiling is drop tile, so by the user's
+  decision its margin is 5 mm (`SafeZone.ceiling_margin_mm`); walls and floor
+  keep 20 mm. Do not shrink padding or margins further without a measurement
+  or a decision from the user.
+- **Neutral position:** default as above, or taught from the arm
+  (`rig.json → arm.neutral_joints_deg`, written only by `NeutralRunner`, which
+  reads the arm and runs the usual checks; it never moves it). A taught
+  neutral may be off the station line; `_travel` already goes via neutral
+  for anything not on that line. Getting to neutral from elsewhere tries the
+  orders in `MotionChecker.APPROACH_ORDERS`, each simulated first.
+- **Diagnosing a failed run:** the GUI appends every log line to
+  `logs/fluffe_YYYY-MM-DD.log`; read that before asking the user what happened.
 - DAQ is a USB-6423, `Dev1/ai0:5`; its sample clock is the time base for
   everything. Arm set-points are evaluated at DAQ time (`clocksync.ClockSync`).
 - VFDs: Modbus RTU, register 895, value = Hz × 100, max 5000; 4000 ≈ 80 cm/s.

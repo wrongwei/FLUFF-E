@@ -35,8 +35,9 @@ def build_rig(cfg: RigConfig, geo: RigGeometry, simulate: bool,
     cal = load_calibration(resolve_path(cfg.daq.cal_file))
     if simulate:
         from . import sim
-        arm = sim.SimArm(geo.neutral_pose(), geo.tool, cfg.arm.seed_joints_deg,
-                         time_scale=sim_time_scale)
+        seed = (cfg.arm.neutral_joints_deg if cfg.arm.neutral_joints_deg is not None
+                else cfg.arm.seed_joints_deg)
+        arm = sim.SimArm(geo.neutral_pose(), geo.tool, seed, time_scale=sim_time_scale)
         daq = sim.SimDaq(cfg.daq.rate_hz, cal, sim.fake_wrench(arm, geo.neutral_pose()))
         return Rig(arm, daq, sim.SimPumps(), cal, True)
 

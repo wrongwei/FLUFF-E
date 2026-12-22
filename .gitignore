@@ -9,3 +9,5 @@ config/gui_state.json
 *.tmp
 *.part
 ~$*
+# Session logs written by the GUI
+logs/

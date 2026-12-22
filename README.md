@@ -96,12 +96,24 @@ the propulsor upright, its top can therefore go at most (flange-to-top
 distance − 50 mm) under water: 110 mm with the default 160 mm.
 
 **Low ceiling.** The ceiling is 603 mm above the arm base, which limits how
-high the arm can lift. A propulsor whose tip is more than about 300 mm below
-the arm flange cannot be lifted fully out of the water at the station: the
-neutral pose is then as high as the arm can go (a warning says how much stays
-immersed) and runs in air are flagged as not possible. The limit includes
+high the arm can lift. It is drop tile, so the arm may come within 5 mm of it
+(`ceiling_margin_mm` under *Safe zone…*; walls and floor keep 20 mm). A
+propulsor whose tip is more than about 330 mm below the arm flange cannot be
+lifted fully clear of the water at the station: the neutral pose is then as
+high as the arm can go (a warning says how much stays immersed) and runs in
+air that need more height are flagged as not possible. The limit includes
 65 mm of padding around the arm links (`rig.json → arm.link_radius_mm`);
 measure the elbow and reduce it if that is too cautious.
+
+**Neutral position.** This is where the arm starts from, returns to after a
+series and goes when stopped. By default it is straight above the zero
+position, high enough for the propulsor to clear the water. *Neutral
+position…* shows where that is and can instead make the arm's **current**
+position the neutral position: the arm is read, not moved, and the position
+is accepted only if it is upright and passes the same safety checks as any
+other pose. If the arm is somewhere else when a job starts, it first goes to
+neutral along a simulated path — lifting then moving across, or across then
+lifting if the ceiling rules out the first — after asking you.
 
 ## Running a series
 
@@ -155,6 +167,9 @@ measure the elbow and reduce it if that is too cautious.
    The flume is always stopped when a series ends, whether it finished, was
    stopped, or hit a fatal error. A collision or arm fault during a
    run flags the case `error = 2`, parks the arm and ends the series.
+
+Every log line is also written to `logs/fluffe_YYYY-MM-DD.log` next to the
+config folder, so an error message can be read (or sent on) afterwards.
 
 The window shows the running case (highlighted row), run time, time remaining
 and case count, a progress bar, one period of the demanded translations and

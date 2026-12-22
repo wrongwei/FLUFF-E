@@ -91,7 +91,8 @@ class SafeZone:
 
     Below `z_wall_top` every moving part must stay between the test-section
     walls (y_min..y_max), inside the streamwise limits (x_min..x_max) and
-    above the floor. Above the wall tops only the ceiling applies, because
+    above the floor, each with `margin_mm` to spare. Above the wall tops only
+    the ceiling applies (with its own, smaller `ceiling_margin_mm`), because
     the arm reaches in over the wall. Set z_wall_top = z_ceiling to make the
     walls extend all the way up.
 
@@ -112,7 +113,10 @@ class SafeZone:
     z_floor: float = -_inch(0.25) - _inch(31.875)            # -815.975
     z_wall_top: float = -_inch(0.25)                         # -6.35
     z_ceiling: float = _inch(23.75)                          # 603.25
-    margin_mm: float = 20.0     # extra clearance required everywhere
+    margin_mm: float = 20.0     # extra clearance required from walls and floor
+    # The ceiling is drop tile: brushing it breaks nothing, so the arm may
+    # come much closer to it than to the glass.
+    ceiling_margin_mm: float = 5.0
     # Typical water depth 24 in (a water-level sensor will set this later).
     water_surface_z: float = -_inch(0.25) - _inch(31.875) + _inch(24.0)  # -206.375
     # The zero position of the propulsor: abeam of the arm base (the arm
@@ -198,6 +202,11 @@ class ArmConfig:
     # angle of attack. At rest the propulsor's chord is, by that definition,
     # along the flow with its leading edge upstream.
     equilibrium_rpy_deg: list = field(default_factory=lambda: [180.0, 0.0, 147.67])
+    # The neutral (parked) position as joint angles, set from the GUI
+    # ("Neutral position..." -> use the arm's current position). None: the
+    # default, straight above the zero position with the propulsor clear of
+    # the water, or as high as the ceiling allows.
+    neutral_joints_deg: list = None
     # Joint angles used to seed the simulation when the real arm's angles
     # are not available (elbow-up, tool-down posture near the station).
     seed_joints_deg: list = field(

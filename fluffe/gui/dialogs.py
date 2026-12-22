@@ -114,8 +114,8 @@ class SafeZoneDialog(_FormDialog):
             "Below the wall-top height, the arm and everything attached to it "
             "must stay between the walls, inside the streamwise limits and "
             "above the floor. Above it, only the ceiling applies (the arm "
-            "reaches in over the wall). The margin is extra clearance kept "
-            "from every surface.\n\n"
+            "reaches in over the wall). The margins are extra clearance kept "
+            "from each surface.\n\n"
             "The zero position of the propulsor is on the station line, with "
             "its top at the water surface.")
         fields = [
@@ -127,7 +127,8 @@ class SafeZoneDialog(_FormDialog):
             ("z_wall_top", "Top of the walls (z)"),
             ("z_ceiling", "Ceiling / lowest overhead obstruction (z)"),
             ("water_surface_z", "Water surface (z)"),
-            ("margin_mm", "Safety margin"),
+            ("margin_mm", "Safety margin from walls and floor"),
+            ("ceiling_margin_mm", "Safety margin below the ceiling"),
             ("station_x", "Station: streamwise position (x)"),
             ("station_y", "Station: mid-way between the walls (y)"),
         ]

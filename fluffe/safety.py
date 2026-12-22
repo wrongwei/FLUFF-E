@@ -72,8 +72,11 @@ class MotionChecker:
         self.geo = RigGeometry(rig, zone, att)
         self.arm = rig.arm
         self.limits = np.radians(np.array(self.arm.joint_limits_deg))
-        self.seed = np.radians(seed_joints_deg if seed_joints_deg is not None
+        if seed_joints_deg is None:
+            seed_joints_deg = (self.arm.neutral_joints_deg
+                               if self.arm.neutral_joints_deg is not None
                                else self.arm.seed_joints_deg)
+        self.seed = np.radians(seed_joints_deg)
         self._q_neutral = None
 
     # ------------------------------------------------------------------
@@ -97,7 +100,7 @@ class MotionChecker:
         for name in _MOVING_PARTS:
             pts, r = body[name]
             label = name.replace("_", " ")
-            if (pts[:, 2] + r > z.z_ceiling - m).any():
+            if (pts[:, 2] + r > z.z_ceiling - z.ceiling_margin_mm).any():
                 return f"{label} would hit the ceiling"
             low = pts[pts[:, 2] - r < z.z_wall_top]    # below the wall tops
             if not len(low):
@@ -299,6 +302,9 @@ class MotionChecker:
         tip = geo.tip_immersion_at_neutral_mm()
         where = (f"its tip stays {tip:.0f} mm under water" if tip > 0 else
                  f"its tip is only {-tip:.0f} mm above the water")
+        if geo.neutral_is_taught:
+            return [f"At the neutral position you set, the propulsor is not fully "
+                    f"clear of the water: {where}."]
         return [f"The ceiling stops the arm from lifting the propulsor fully "
                 f"clear of the water: at the neutral pose {where}. Runs in air "
                 f"may not be possible."]
@@ -375,24 +381,42 @@ class MotionChecker:
             return [str(e)]
         return []
 
-    def check_approach(self, q_now_rad, pose_now) -> list:
+    APPROACH_ORDERS = ("lift first", "across first")
+
+    def approach_waypoints(self, start, order: str) -> list:
         """
-        Problems with bringing the arm from where it is now to the neutral
-        pose: straighten up in place, lift straight up to the neutral height,
-        then move across.
+        The two straight moves from the upright pose `start` to the neutral
+        pose, as [(description, pose), (description, pose)]:
+            "lift first"    straight up (or down) to the neutral height, then across
+            "across first"  across at the present height, then up (or down)
         """
         neutral = self.geo.neutral_pose()
+        via = np.asarray(start, dtype=float).copy()
+        if order == "lift first":
+            via[2] = max(start[2], neutral[2])
+            return [("lift to the neutral height", via),
+                    ("move across to the neutral pose", neutral)]
+        if order == "across first":
+            via[:2] = neutral[:2]
+            return [("move across at the present height", via),
+                    ("lift to the neutral pose", neutral)]
+        raise ValueError(f"unknown approach order '{order}'")
+
+    def check_approach(self, q_now_rad, pose_now, order: str = "lift first") -> list:
+        """
+        Problems with bringing the arm from where it is now to the neutral
+        pose: straighten up in place, then the two moves of `order`.
+        """
         frame = self.frame()
         try:
             q = np.asarray(q_now_rad, float)
             values = frame.from_pose(pose_now)
             upright = np.concatenate([np.zeros(3), values[3:]])
             q = self.march_dofs(q, frame, values, upright, "straighten up")
-            start = frame.to_pose(upright)
-            above = start.copy()
-            above[2] = max(start[2], neutral[2])
-            q = self.march_line(q, start, above, "lift to the neutral height")
-            self.march_line(q, above, neutral, "move across to the neutral pose")
+            here = frame.to_pose(upright)
+            for what, target in self.approach_waypoints(here, order):
+                q = self.march_line(q, here, target, what)
+                here = target
         except _Infeasible as e:
             return [str(e)]
         return []

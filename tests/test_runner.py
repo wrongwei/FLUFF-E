@@ -15,8 +15,8 @@ from fluffe.cases import CaseSheet
 from fluffe.datafile import read_txt
 from fluffe.hardware.vfd import DisabledPumps
 from fluffe.runner import (Control, FlumeRequest, FlumeRunner, MoveRequest, MoveRunner,
-                           SeriesRequest, SeriesRunner, ZeroRequest, ZeroRunner,
-                           describe_position)
+                           NeutralRequest, NeutralRunner, SeriesRequest, SeriesRunner,
+                           ZeroRequest, ZeroRunner, describe_position)
 from fluffe.safety import MotionChecker
 from fluffe.zeroing import read_zeros
 from conftest import quick_case
@@ -725,8 +725,8 @@ def test_return_to_neutral_from_a_tilted_position(env):
     assert at(env, env.geometry().neutral_pose())
     assert np.abs(dof_values(env)[:3]).max() < 0.05
     statuses = [d["text"] for d in env.kinds("status")]
-    order = [statuses.index(s) for s in ("Straightening up", "Lifting to the neutral height",
-                                         "Moving to the neutral pose")]
+    order = [statuses.index(s) for s in ("Straightening up", "Lift to the neutral height",
+                                         "Move across to the neutral pose")]
     assert order == sorted(order)
     # Straighten (set-points), then lift, then across.
     log = calls(env)
@@ -870,3 +870,120 @@ def test_estop_during_a_zero_stops_the_flume(env):
     env.rig.pumps.setting = 1500
     assert job.run() == "estop"
     assert env.rig.pumps.history == [0] and env.zero_files() == []
+
+
+# ---------------------------------------------------------------- neutral position
+def use_real_ceiling(env):
+    env.zone = cfg.SafeZone()
+    cfg.save(env.zone, env.config_dir)
+
+
+def place_arm(env, values):
+    """Put the simulated arm (upright or not) at the given DoF values, as if jogged there."""
+    env.new_rig()
+    checker = MotionChecker(cfg.load(cfg.RigConfig, env.config_dir), env.zone,
+                            cfg.load(cfg.Attachment, env.config_dir))
+    env.rig.arm._pose = checker.frame().to_pose(values)
+    env.rig.arm._target = env.rig.arm._pose.copy()
+
+
+def test_approach_goes_across_first_when_lifting_first_is_not_possible(env):
+    """Under the real ceiling, from nearer the arm: across at the present height, then up."""
+    use_real_ceiling(env)
+    place_arm(env, [0, 0, 0, 0, -100, 30])
+    start = env.rig.arm.get_pose()
+    assert move(env, None).run() == "completed"
+    geo = env.geometry()
+    neutral = geo.neutral_pose()
+    beside = neutral.copy()
+    beside[2] = start[2]
+    assert np.allclose(moves(env), [beside, neutral], atol=1e-3)
+    statuses = [d["text"] for d in env.kinds("status")]
+    assert statuses.index("Move across at the present height") \
+        < statuses.index("Lift to the neutral pose")
+    assert at(env, neutral)
+    # From straight below the neutral pose the usual order is used.
+    place_arm(env, [0, 0, 0, 0, 0, -40])
+    assert move(env, None).run() == "completed"
+    assert "Lift to the neutral height" in [d["text"] for d in env.kinds("status")]
+
+
+def test_impossible_approach_explains_itself(env):
+    """The message says where the arm is, where neutral is, and what failed each way."""
+    use_real_ceiling(env)
+    place_arm(env, [0, 0, 0, 0, -100, 30])
+    env.rig.arm._pose[2] += 260.0                # far too high for this ceiling
+    assert move(env, None).run() == "error"
+    message = env.kinds("finished")[-1]["message"]
+    for expected in ("load cell at x 0, y 433, z ", "to the neutral position (x 0, y 533, z ",
+                     "Lift first: ", "Across first: ", "ceiling", "'Neutral position...'"):
+        assert expected in message
+    assert "move_line" not in calls(env) and "enter_servo" not in calls(env)
+
+
+def teach(env, **kwargs):
+    request = NeutralRequest(simulate=True, config_dir=str(env.config_dir))
+    return env.job(NeutralRunner, request, **kwargs)
+
+
+def test_neutral_position_can_be_set_to_where_the_arm_is(env):
+    place_arm(env, [0, 0, 0, -60, -40, -30])
+    here = env.rig.arm.get_pose()
+    assert cfg.load(cfg.RigConfig, env.config_dir).arm.neutral_joints_deg is None
+    assert teach(env).run() == "completed"
+    # Nothing moved; the posture is now in rig.json.
+    assert "move_line" not in calls(env) and "enter_servo" not in calls(env)
+    saved = cfg.load(cfg.RigConfig, env.config_dir)
+    assert np.allclose(saved.arm.neutral_joints_deg, env.rig.arm.get_joints(), atol=0.01)
+    geo = env.geometry()
+    assert geo.neutral_is_taught and np.allclose(geo.neutral_pose()[:3], here[:3], atol=0.05)
+    event = env.kinds("neutral")[0]
+    assert np.allclose(event["lab_xyz"], geo.to_lab(here[:3]), atol=0.05) and event["tip_mm"] < 0
+    finished = env.kinds("finished")[-1]
+    assert finished["job"] == "neutral"
+    assert finished["message"].startswith(
+        "Neutral position set to where the arm is now: load cell at x -60, y 493, z ")
+    assert "UNDER water" in finished["message"]
+    # Other settings in rig.json survive (the test config's quick rotation speed).
+    assert saved.arm.transit_speed_deg_s == 60.0
+
+    # A series now starts from there without any approach move, and returns there.
+    path = env.sheet([quick_case()])
+    runner = env.job(SeriesRunner, SeriesRequest(
+        str(path), str(env.out_dir), wait_s=0.05, simulate=True,
+        config_dir=str(env.config_dir)))
+    env.rig.arm.log.clear()
+    assert runner.run() == "completed"
+    assert env.questions == []                   # already at neutral: nothing to ask
+    assert np.allclose(moves(env), [geo.rest_pose(REST), geo.neutral_pose()], atol=1e-3)
+    assert at(env, here)
+    warnings = [d["message"] for d in env.kinds("log") if d["level"] == "warning"]
+    assert any("neutral position you set" in m for m in warnings)
+
+
+def test_neutral_position_is_refused_if_unsafe_or_tilted(env):
+    use_real_ceiling(env)
+    before = (env.config_dir / "rig.json").read_text()
+    # Tilted: the neutral position must be upright.
+    place_arm(env, [0, 0, 12, 0, 0, -40])
+    assert teach(env).run() == "error"
+    message = env.kinds("finished")[-1]["message"]
+    assert "not upright" in message and "12.0 deg" in message
+    # Upright, but the arm is too close to the water there.
+    place_arm(env, [0, 0, 0, 0, 0, -200])
+    assert teach(env).run() == "error"
+    message = env.kinds("finished")[-1]["message"]
+    assert "cannot be the neutral position" in message and "too close to the water" in message
+    assert "pads the arm links by 65 mm" in message and "5 mm from the ceiling" in message
+    # Outside the test section.
+    place_arm(env, [0, 0, 0, 0, -290, -40])
+    assert teach(env).run() == "error"
+    assert "near wall" in env.kinds("finished")[-1]["message"]
+    # Nothing was written by any of them.
+    assert (env.config_dir / "rig.json").read_text() == before
+    # Real hardware: only with a confirmed safe zone, as for every arm job.
+    job = teach(env)
+    job.req.simulate = False
+    env.zone.confirmed = False
+    cfg.save(env.zone, env.config_dir)
+    assert job.run() == "error" and "safe zone" in env.kinds("finished")[-1]["message"].lower()

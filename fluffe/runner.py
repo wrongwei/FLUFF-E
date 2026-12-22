@@ -18,6 +18,8 @@ MoveRunner.run()  "Go to position" and "Return to neutral": moves the arm
                   slowly to a requested position, or back to neutral.
 ZeroRunner.run()  "Zero load cell": reads the DAQ only.
 FlumeRunner.run() "Set flume speed": writes one motor frequency to the pumps.
+NeutralRunner.run()  "Neutral position": reads where the arm is and, if the
+                  safety checks accept it, makes that the neutral position.
 
 Jobs talk to the outside world through two small objects, so the same code
 runs in a child process under the GUI (runner_process.py) and directly in
@@ -119,6 +121,15 @@ class MoveRequest:
 
 
 @dataclass
+class NeutralRequest:
+    """"Neutral position -> use the arm's current position". Nothing moves."""
+    simulate: bool = False
+    config_dir: str = None
+    sim_time_scale: float = 1.0
+    sample_rate_hz: float = 0.0       # unused; lets every request share one loader
+
+
+@dataclass
 class FlumeRequest:
     """"Set flume speed": one motor frequency (Hz) for every pump drive."""
     motor_hz: float
@@ -171,6 +182,12 @@ def _close(pose_a, pose_b, tol_mm, tol_deg) -> bool:
     d_ang = np.abs(kin.nearest_angles(pose_a[3:], pose_b[3:]) - np.asarray(pose_b[3:]))
     return (np.linalg.norm(np.asarray(pose_a[:3]) - np.asarray(pose_b[:3])) <= tol_mm
             and d_ang.max() <= tol_deg)
+
+
+def _xyz(geo, pose) -> str:
+    """'x 0, y 533, z -180 mm' : a TCP (load cell) position in the lab frame."""
+    x, y, z = geo.to_lab(np.asarray(pose[:3], dtype=float))
+    return f"x {x:.0f}, y {y:.0f}, z {z:.0f} mm"
 
 
 def describe_position(values) -> str:
@@ -567,35 +584,44 @@ class _ArmJob(_Job):
     def _go_neutral(self, ask: bool, allow_stop: bool):
         """
         From wherever the arm is to the neutral pose: straighten up in place,
-        lift straight up to the neutral height, move across. The whole path
-        is simulated first; nothing moves if any part of it has a problem.
+        then two straight moves -- up to the neutral height and across, or,
+        if that is not possible (a low ceiling), across first and then up.
+        The whole path is simulated first; nothing moves if neither works.
         """
         arm = self.rig.arm
         neutral = self.geo.neutral_pose()
         pose = arm.get_pose()
         if _close(pose, neutral, 1.0, 0.5):
             return
-        problems = self.checker.check_approach(np.radians(arm.get_joints()), pose)
-        if problems:
-            raise _Abort("Cannot move safely from the arm's current position "
-                         "to the neutral pose (" + "; ".join(problems) + "). "
-                         "Jog the arm clear by hand, then start again.")
-        if ask and not self.ctl.ask(
-                "Move to neutral",
-                "The arm will move slowly from its current position: straighten "
-                "up, lift straight up to the neutral height, then move across "
-                "to the neutral pose.\n\nIs the path clear?"):
-            raise _Abort("Cancelled before moving the arm.")
-        self._check(allow_stop)
+        q_now = np.radians(arm.get_joints())
+        failures = []
+        for order in self.checker.APPROACH_ORDERS:
+            problems = self.checker.check_approach(q_now, pose, order)
+            if not problems:
+                break
+            failures.append(f"{order.capitalize()}: " + "; ".join(problems))
+        else:
+            raise _Abort(
+                f"Cannot move safely from the arm's current position (load cell at "
+                f"{_xyz(self.geo, pose)}) to the neutral position "
+                f"({_xyz(self.geo, neutral)}). " + ". ".join(failures)
+                + ". Jog the arm to a clearer place, or make where it is now the "
+                "neutral position ('Neutral position...').")
         values = self.frame.from_pose(pose)
         upright = np.concatenate([np.zeros(3), values[3:]])
+        waypoints = self.checker.approach_waypoints(self.frame.to_pose(upright), order)
+        steps = (["straighten up"] if np.abs(values[:3]).max() > _UPRIGHT_TOL_DEG else []
+                 ) + [what for what, _ in waypoints]
+        if ask and not self.ctl.ask(
+                "Move to neutral",
+                "The arm will move slowly from its current position to the neutral "
+                "position: " + ", then ".join(steps) + ".\n\nIs the path clear?"):
+            raise _Abort("Cancelled before moving the arm.")
+        self._check(allow_stop)
         if np.abs(values[:3]).max() > _UPRIGHT_TOL_DEG:
             self._glide(values, upright, "Straightening up", allow_stop)
-        start = self.frame.to_pose(upright)
-        above = start.copy()
-        above[2] = max(start[2], neutral[2])
-        self._move(above, "Lifting to the neutral height", allow_stop)
-        self._move(neutral, "Moving to the neutral pose", allow_stop)
+        for what, target in waypoints:
+            self._move(target, what.capitalize(), allow_stop)
 
     def _approach_neutral(self):
         """First move of a job: to neutral, then confirm the arm's posture."""
@@ -717,6 +743,83 @@ class MoveRunner(_ArmJob):
         if np.abs(values[:3]).max() > 0:
             self._glide(upright, values, f"Rotating to {where}")
         return "completed", f"The arm is at {where}."
+
+
+class NeutralRunner(_ArmJob):
+    """
+    "Neutral position -> use the arm's current position". Reads the arm's
+    joint angles and, if the usual checks accept that posture, stores them
+    in rig.json as the neutral position. The arm is not moved.
+    """
+
+    def run(self) -> str:
+        outcome, message = "error", ""
+        try:
+            self._setup_arm()
+            problems = self.checker.geo.problems()
+            if problems:
+                raise _Abort("The rig settings cannot be used: " + "; ".join(problems) + ".")
+            self._build_rig()
+            self.status("Reading the arm's position")
+            self._connect_arm()
+            outcome, message = "completed", self._teach()
+        except _Abort as e:
+            outcome, message = "error", str(e)
+        except (_Stopped, _EStopped):
+            outcome, message = "stopped", "Cancelled: the neutral position was not changed."
+        except ArmError as e:
+            outcome, message = "error", f"Could not read the arm: {e}"
+        except Exception as e:
+            outcome, message = "error", f"Unexpected error: {e!r}"
+            self.log("error", traceback.format_exc())
+        finally:
+            if self.rig is not None:
+                self.rig.close()
+            self.log("info" if outcome == "completed" else "error", message)
+            self.status(message)
+            self.emit("finished", job="neutral", outcome=outcome, message=message)
+        return outcome
+
+    def _teach(self) -> str:
+        arm = self.rig.arm
+        joints = np.asarray(arm.get_joints(), dtype=float)
+        pose = arm.get_pose()
+        where = _xyz(self.geo, pose)
+        # The neutral pose must be upright: every move starts and ends there.
+        rest = np.asarray(self.geo.rpy, dtype=float)
+        tilt = np.abs(kin.nearest_angles(pose[3:], rest) - rest).max()
+        if tilt > self.arm_cfg.start_tol_deg:
+            raise _Abort(
+                f"The arm (load cell at {where}) is not upright: its orientation "
+                f"is {tilt:.1f} deg from the rest orientation "
+                f"{np.round(rest, 2).tolist()}. Straighten it, then try again. "
+                f"The neutral position was not changed.")
+        # Judge the posture exactly as any other: walls, floor, ceiling,
+        # water clearance, joint limits -- and the way down from there.
+        candidate = cfg.load(cfg.RigConfig, self.req.config_dir)
+        candidate.arm.neutral_joints_deg = [round(float(v), 3) for v in joints]
+        candidate.daq.rate_hz = self.rig_cfg.daq.rate_hz
+        checker = MotionChecker(candidate, self.zone, self.att)
+        problems = checker.check_rig()
+        if problems:
+            raise _Abort(
+                f"The arm's current position (load cell at {where}) cannot be the "
+                f"neutral position: " + "; ".join(problems) + ". The safety model "
+                f"pads the arm links by {self.arm_cfg.link_radius_mm:g} mm and keeps "
+                f"{self.zone.margin_mm:g} mm from walls and floor, "
+                f"{self.zone.ceiling_margin_mm:g} mm from the ceiling. The neutral "
+                f"position was not changed.")
+        cfg.save(candidate, self.req.config_dir)
+        geo = checker.geo
+        tip = geo.tip_immersion_at_neutral_mm()
+        tip_text = (f"{-tip:.0f} mm above the water" if tip <= 0
+                    else f"{tip:.0f} mm UNDER water")
+        self.emit("neutral", joints=candidate.arm.neutral_joints_deg,
+                  lab_xyz=geo.to_lab(geo.neutral_pose()[:3]).tolist(), tip_mm=float(-tip))
+        for warning in checker.warnings():
+            self.log("warning", warning)
+        return (f"Neutral position set to where the arm is now: load cell at "
+                f"{where}; propulsor tip {tip_text}.")
 
 
 # ======================================================================

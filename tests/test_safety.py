@@ -274,11 +274,39 @@ def test_low_ceiling_limits_the_neutral_pose():
                          ).geo.neutral_shortfall_mm == 0.0
 
 
-def test_low_ceiling_rules_out_runs_in_air():
+def test_low_ceiling_limits_runs_in_air():
     chk = MotionChecker(RigConfig(), SafeZone(), Attachment())
-    result = chk.check_case(make_case(**GENTLE), inertial=True)
+    # A gentle case fits under the ceiling when raised out of the water...
+    assert chk.check_case(make_case(**GENTLE), inertial=True).ok
+    # ...one that needs much more height does not.
+    result = chk.check_case(make_case(plunge=DofMotion(40, 0.3, mean=-40)), inertial=True)
     assert not result.ok
-    assert "in air" in result.summary() and "ceiling" in result.summary()
+    assert "in-air position" in result.summary() and "ceiling" in result.summary()
+
+
+def test_ceiling_has_its_own_small_margin():
+    """Drop-tile ceiling: 5 mm is enough there; walls and floor keep 20 mm."""
+    zone = SafeZone()
+    assert (zone.ceiling_margin_mm, zone.margin_mm) == (5.0, 20.0)
+    chk = MotionChecker(RigConfig(), zone, Attachment())
+    pad = chk.arm.link_radius_mm
+
+    def body_with_top_at(z_top):
+        inside = chk.geo.to_base([[zone.station_x, zone.station_y, 100.0]])
+        body = {name: (inside, 0.0) for name in _MOVING_PARTS}
+        body["forearm"] = (chk.geo.to_base([[0.0, 300.0, z_top - pad]]), pad)
+        return body
+    assert chk.zone_problem(body_with_top_at(zone.z_ceiling - 6.0)) is None
+    assert chk.zone_problem(body_with_top_at(zone.z_ceiling - 4.0)) == \
+        "forearm would hit the ceiling"
+    # The margin is a setting.
+    cautious = MotionChecker(RigConfig(), SafeZone(ceiling_margin_mm=30.0), Attachment())
+    assert cautious.zone_problem(body_with_top_at(zone.z_ceiling - 6.0)) is not None
+    # With 5 mm the default neutral pose has room to spare under the ceiling.
+    q = chk.neutral_joints()
+    top = max((pts[:, 2] + r).max() for name, (pts, r) in chk.geo.body(q).items()
+              if name in ("upper_arm", "forearm", "wrist"))
+    assert zone.z_ceiling - 5.0 - top > 10.0
 
 
 # ---------------------------------------------------------------- resting poses
@@ -447,6 +475,66 @@ def test_rotation_in_place_is_simulated():
     assert chk.check_goto([0, 0, 0, 0, 0, -50]) == []
     problem = chk.check_goto([45, 0, 0, 0, 0, -50])[0]
     assert problem.startswith("rotate to the position") and "far wall" in problem
+
+
+def test_approach_has_two_orders():
+    """Under the low ceiling, lifting first fails nearer the arm; going across first works."""
+    chk = MotionChecker(RigConfig(), SafeZone(), Attachment())
+    geo, zone = chk.geo, chk.zone
+    neutral = geo.neutral_pose()
+    assert chk.APPROACH_ORDERS == ("lift first", "across first")
+
+    start = geo.zero_pose()
+    start[:3] = geo.to_base([0.0, zone.station_y - 100.0, zone.water_surface_z + 30.0])
+    q = kin.inverse(kin.pose_to_matrix(start), chk.neutral_joints(), geo.tool)
+    lift = chk.check_approach(q, start, "lift first")
+    assert lift and "lift to the neutral height" in lift[0] and "ceiling" in lift[0]
+    assert chk.check_approach(q, start, "across first") == []
+
+    # The waypoints: one coordinate group changes per move.
+    (what1, via), (what2, end) = chk.approach_waypoints(start, "lift first")
+    assert np.allclose(via[:2], start[:2]) and via[2] == neutral[2]
+    assert np.allclose(end, neutral) and "lift" in what1 and "across" in what2
+    (what1, via), (what2, end) = chk.approach_waypoints(start, "across first")
+    assert np.allclose(via[:2], neutral[:2]) and via[2] == start[2]
+    assert np.allclose(end, neutral) and "across" in what1 and "lift" in what2
+    # Starting above the neutral height, "lift first" never goes higher still.
+    high = neutral.copy()
+    high[:3] += [0.0, -40.0, 15.0]
+    assert chk.approach_waypoints(high, "lift first")[0][1][2] == high[2]
+    with pytest.raises(ValueError):
+        chk.approach_waypoints(start, "sideways")
+
+
+def test_neutral_position_set_from_the_arm():
+    """rig.json -> arm.neutral_joints_deg replaces the default neutral pose."""
+    rig, zone, att = RigConfig(), SafeZone(), Attachment()
+    default = MotionChecker(rig, zone, att)
+    assert not default.geo.neutral_is_taught
+    # Teach: the arm upright, 60 mm upstream and 40 mm toward the arm, low.
+    frame = default.frame()
+    pose = frame.to_pose([0, 0, 0, -60, -40, -30])
+    q = kin.inverse(kin.pose_to_matrix(pose), default.neutral_joints(), default.geo.tool)
+    rig.arm.neutral_joints_deg = np.degrees(q).round(3).tolist()
+    taught = MotionChecker(rig, zone, att)
+    geo = taught.geo
+    assert geo.neutral_is_taught
+    assert np.allclose(geo.neutral_pose(), pose, atol=0.01)
+    assert np.allclose(np.degrees(taught.neutral_joints()), np.degrees(q), atol=0.01)
+    assert not geo.on_station_line(geo.neutral_pose())
+    # Everything is checked from there: the rig, the dry height, a case.
+    assert taught.check_rig() == []
+    assert geo.dry_pose()[2] == pytest.approx(zone.water_surface_z + rig.arm.air_clearance_mm)
+    assert taught.check_case(make_case(**GENTLE)).ok
+    # The propulsor is partly in the water there: the user is told.
+    assert geo.tip_immersion_at_neutral_mm() > 0
+    assert "neutral position you set" in taught.warnings()[0]
+    # A taught position that breaks a rule is reported by the same checks.
+    bad = frame.to_pose([0, 0, 0, 0, 0, -200])               # arm too close to the water
+    q_bad = kin.inverse(kin.pose_to_matrix(bad), q, default.geo.tool)
+    rig2 = RigConfig()
+    rig2.arm.neutral_joints_deg = np.degrees(q_bad).tolist()
+    assert "too close to the water" in MotionChecker(rig2, zone, att).check_rig()[0]
 
 
 def test_approach_check(checker):

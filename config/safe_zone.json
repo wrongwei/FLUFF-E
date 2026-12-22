@@ -3,12 +3,13 @@
   "x_max": 600.0,
   "y_min": 228.1,
   "y_max": 837.7,
-  "z_floor": -815.975,
+  "z_floor": -815.98,
   "z_wall_top": -6.35,
   "z_ceiling": 603.25,
   "margin_mm": 20.0,
-  "water_surface_z": -206.375,
+  "ceiling_margin_mm": 5.0,
+  "water_surface_z": -206.38,
   "station_x": 0.0,
   "station_y": 532.9,
-  "confirmed": false
+  "confirmed": true
 }
