@@ -1,0 +1,14 @@
+{
+  "x_min": 225.0,
+  "x_max": 825.0,
+  "y_min": -600.0,
+  "y_max": 800.0,
+  "z_floor": -800.0,
+  "z_wall_top": -100.0,
+  "z_ceiling": 900.0,
+  "margin_mm": 20.0,
+  "water_surface_z": -170.0,
+  "station_x": 525.0,
+  "station_y": 110.0,
+  "confirmed": false
+}

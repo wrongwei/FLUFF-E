@@ -1,0 +1,11 @@
+# FLUFF-E dependencies (Python 3.10+; developed on 3.13, Windows 11).
+# NI-DAQmx driver and UFactory controller firmware are installed separately.
+numpy
+scipy
+openpyxl
+PySide6
+pyqtgraph
+nidaqmx
+xarm-python-sdk
+pymodbus
+pytest

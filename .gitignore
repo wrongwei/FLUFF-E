@@ -1,4 +1,11 @@
 venv/
+.venv/
 __pycache__/
+.pytest_cache/
 data/
 outputs/
+# Per-computer GUI state (last files, window options); rig settings ARE tracked.
+config/gui_state.json
+*.tmp
+*.part
+~$*
