@@ -6,6 +6,10 @@ where the series name is the spreadsheet's file name without extension. The
 folder also holds a copy of the spreadsheet whose isDone / error flags are
 updated as the series runs.
 
+An optional file-name addendum is inserted after the series name
+(<series>_<addendum>_0001_...). Files with a different addendum, or none,
+are treated as someone else's: never counted as recorded, never deleted.
+
 If the folder already exists the user chooses how to proceed:
     overwrite   delete this series' old data files and run every case
     append      keep the data and run only the cases that are missing
@@ -22,15 +26,23 @@ from .cases import CaseSheet, ERR_NONE
 MODES = ("new", "overwrite", "append")
 
 
+def clean_addendum(text) -> str:
+    """Reduce a file-name addendum to letters, digits, '-' and '_'."""
+    return re.sub(r"[^A-Za-z0-9_-]+", "-", str(text or "").strip()).strip("-_")
+
+
 class SeriesFolder:
-    def __init__(self, output_dir, spreadsheet):
+    def __init__(self, output_dir, spreadsheet, addendum: str = ""):
         self.spreadsheet = Path(spreadsheet)
         self.name = self.spreadsheet.stem
+        self.addendum = clean_addendum(addendum)
+        # Start of every data-file name of this series.
+        self.prefix = self.name + (f"_{self.addendum}" if self.addendum else "")
         self.path = Path(output_dir) / self.name
         self.sheet_copy = self.path / self.spreadsheet.name
-        # <name>_<0001>[in]_<YYMMDD-HHmm>.<txt|mat>
+        # <prefix>_<0001>[in]_<YYMMDD-HHmm>.<txt|mat>
         self._pattern = re.compile(
-            rf"^{re.escape(self.name)}_(\d{{4}})(in)?_\d{{6}}-\d{{4}}\.(txt|mat)$")
+            rf"^{re.escape(self.prefix)}_(\d{{4}})(in)?_\d{{6}}-\d{{4}}\.(txt|mat)$")
 
     def exists(self) -> bool:
         return self.path.is_dir()

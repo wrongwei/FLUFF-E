@@ -22,10 +22,11 @@
     "command_lead_s": 0.0,
     "transit_speed_mm_s": 30.0,
     "transit_acc_mm_s2": 200.0,
+    "transit_speed_deg_s": 5.0,
     "stop_ramp_s": 2.0,
     "hold_after_motion_s": 0.5,
     "auto_recover_after_error": true,
-    "air_clearance_mm": 50.0,
+    "air_clearance_mm": 40.0,
     "arm_water_clearance_mm": 40.0,
     "link_radius_mm": 65.0,
     "sting_radius_mm": 30.0,
@@ -67,37 +68,13 @@
     "model_tol_deg": 0.5,
     "branch_tol_deg": 5.0
   },
-  "axes": {
-    "pitch": [
+  "frame": {
+    "downstream_in_base": [
       0.0,
-      0.0,
-      -1.0
-    ],
-    "flap": [
-      0.0,
-      1.0,
+      -1.0,
       0.0
     ],
-    "row": [
-      1.0,
-      0.0,
-      0.0
-    ],
-    "surge": [
-      0.0,
-      1.0,
-      0.0
-    ],
-    "heave": [
-      1.0,
-      0.0,
-      0.0
-    ],
-    "dive": [
-      0.0,
-      0.0,
-      -1.0
-    ]
+    "yaw_axis": "body"
   },
   "motion": {
     "triangle_corner_fraction": 0.1,
@@ -111,7 +88,9 @@
     "terminal_config": "DEFAULT",
     "cal_file": "FT75200/FT75200.cal",
     "overload_fraction": 0.9,
-    "saturation_volts": 9.8
+    "saturation_volts": 9.8,
+    "zero_duration_s": 10.0,
+    "zero_wait_s": 10.0
   },
   "flume": {
     "enabled": true,
@@ -124,6 +103,7 @@
     "speed_register": 895,
     "setting_per_cm_s": 50.0,
     "max_setting": 5000,
-    "settle_s": 60.0
+    "settle_s": 30.0,
+    "zero_settle_s": 120.0
   }
 }

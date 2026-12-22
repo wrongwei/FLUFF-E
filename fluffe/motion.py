@@ -3,26 +3,44 @@ motion.py -- from a Case to arm set-points.
 
 Two pieces:
 
-DofFrame   maps the six experiment DoFs (pitch, flap, row in deg; surge,
-           heave, dive in mm) to and from an arm TCP pose, about a given
+DofFrame   maps the six experiment DoFs (roll, pitch, yaw in deg; surge,
+           sway, plunge in mm) to and from an arm TCP pose, about a given
            equilibrium pose.
 
 MotionPlan the time history of one run: amplitude ramps up linearly over the
            start-up periods, holds for the measured periods, ramps down over
            the cool-down periods.
 
-Rotation convention. The three rotations are composed as
+Zero position and static offsets. DoF values are measured from the zero
+position: propulsor midway between the walls, abeam of the arm base, its top
+at the water surface, unrotated. Each DoF of a case has a static (mean)
+offset plus an oscillation about it:
 
-    R = R_flap . R_row . R_pitch          (applied to the resting orientation)
+    demand_i(t) = mean_i + amp_i * shape(2*pi*freq_i*t + phase_i)
 
-so pitch is always about the propulsor's own span axis, row tilts that axis
-fore-aft and flap tilts it side to side. All rotations pivot about the TCP.
+The arm travels to the case's resting pose -- the mean TRANSLATIONS, no
+rotation -- before the run. Mean ROTATIONS are ramped in and out with the
+oscillation amplitude, so the propulsor is only ever re-oriented gradually
+and every resting pose is upright.
+
+Frames. The DoFs are defined in the lab frame (x downstream, y to the left
+facing downstream, z up): surge, sway, plunge are displacements along x, y, z
+and roll, pitch, yaw are right-handed rotations about x, y, z. Poses sent to
+the arm are in the arm base frame; rig.json -> frame relates the two.
+
+Rotation convention. Simultaneous rotations are composed, by default, as
+
+    R = Rx(roll) . Ry(pitch) . Rz(yaw)    (applied to the resting orientation)
+
+so roll is about the fixed streamwise axis, pitch tilts fore-aft, and yaw is
+always about the propulsor's own span axis. rig.json -> frame.yaw_axis = "lab"
+selects the reverse order (yaw about the fixed vertical). All rotations pivot
+about the TCP.
 
 Time convention. tau = 0 is the start of the start-up ramp. The phase of
 every DoF is referenced to the START OF THE MEASUREMENT (tau = t_startup),
-so in the saved data the demand is exactly
-
-    demand_i(t) = amp_i * shape(2*pi*freq_i*t + phase_i),   t = 0 at sample 0.
+so in the saved data the demand is exactly the expression above with t = 0
+at sample 0.
 """
 
 from __future__ import annotations
@@ -33,58 +51,41 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 from .cases import Case, DOFS
-from .config import AxesConfig, MotionConfig
-from .kinematics import rpy_to_matrix, matrix_to_rpy, nearest_angles
+from .config import FrameConfig, MotionConfig
+from .kinematics import lab_to_base, rpy_to_matrix, matrix_to_rpy, nearest_angles
 from .waveforms import waveform, linear_ramp, cosine_fade
 
-
-def _unit(v) -> np.ndarray:
-    v = np.asarray(v, dtype=float)
-    n = np.linalg.norm(v)
-    if n == 0:
-        raise ValueError("axis vector has zero length")
-    return v / n
+# scipy extrinsic Euler sequences (rotations about the fixed lab axes, applied
+# left to right) and the DoF columns that feed them.
+#   "body": z (yaw), y (pitch), x (roll)  ->  R = Rx . Ry . Rz
+#   "lab":  x (roll), y (pitch), z (yaw)  ->  R = Rz . Ry . Rx
+_SEQUENCES = {"body": ("zyx", [2, 1, 0]), "lab": ("xyz", [0, 1, 2])}
 
 
 class DofFrame:
-    """DoF values <-> TCP pose, about one equilibrium pose."""
+    """DoF values <-> TCP pose. `eq_pose` is the pose at which every DoF is 0."""
 
-    def __init__(self, axes: AxesConfig, eq_pose):
-        self.eq_pose = np.asarray(eq_pose, dtype=float)
+    def __init__(self, frame: FrameConfig, eq_pose):
+        self.eq_pose = np.asarray(eq_pose, dtype=float)     # arm base frame
         self.p_eq = self.eq_pose[:3]
         self.R_eq = rpy_to_matrix(self.eq_pose[3:])
-
-        # Translations: columns are the surge / heave / dive directions.
-        self.A = np.column_stack([_unit(axes.surge), _unit(axes.heave),
-                                  _unit(axes.dive)])
-        if abs(np.linalg.det(self.A)) < 1e-6:
-            raise ValueError("surge/heave/dive axes must be linearly independent")
-        self.A_inv = np.linalg.inv(self.A)
-
-        # Rotations: build a right-handed frame Q = [row, flap, +/-pitch] in
-        # which the composition is the Euler sequence z (pitch), x (row),
-        # y (flap) about fixed axes. `_pitch_sign` absorbs a left-handed
-        # choice of axis directions.
-        a_r, a_f, a_p = _unit(axes.row), _unit(axes.flap), _unit(axes.pitch)
-        Q = np.column_stack([a_r, a_f, a_p])
-        if not np.allclose(Q.T @ Q, np.eye(3), atol=1e-6):
-            raise ValueError("pitch/flap/row axes must be mutually perpendicular")
-        self._pitch_sign = 1.0 if np.linalg.det(Q) > 0 else -1.0
-        Q[:, 2] *= self._pitch_sign
-        self.Q = Q
+        self.L = lab_to_base(frame.downstream_in_base)      # p_base = L @ p_lab
+        if frame.yaw_axis not in _SEQUENCES:
+            raise ValueError(f"frame.yaw_axis must be 'body' or 'lab', "
+                             f"not '{frame.yaw_axis}'")
+        self._seq, self._cols = _SEQUENCES[frame.yaw_axis]
 
     # ------------------------------------------------------------------
     def rotation(self, values) -> np.ndarray:
-        """DoF values (n, 6) -> TCP rotation matrices (n, 3, 3)."""
+        """DoF values (n, 6) -> TCP rotation matrices (n, 3, 3), base frame."""
         v = np.atleast_2d(values)
-        euler = np.column_stack([self._pitch_sign * v[:, 0], v[:, 2], v[:, 1]])
-        R_local = Rotation.from_euler("zxy", euler, degrees=True).as_matrix()
-        return self.Q @ R_local @ self.Q.T @ self.R_eq
+        R_lab = Rotation.from_euler(self._seq, v[:, self._cols], degrees=True).as_matrix()
+        return self.L @ R_lab @ self.L.T @ self.R_eq
 
     def position(self, values) -> np.ndarray:
-        """DoF values (n, 6) -> TCP positions (n, 3)."""
+        """DoF values (n, 6) -> TCP positions (n, 3), base frame."""
         v = np.atleast_2d(values)
-        return self.p_eq + v[:, 3:6] @ self.A.T
+        return self.p_eq + v[:, 3:6] @ self.L.T
 
     def to_pose(self, values, rpy_reference=None) -> np.ndarray:
         """
@@ -104,20 +105,21 @@ class DofFrame:
         return poses[0] if np.ndim(values) == 1 else poses
 
     def from_pose(self, poses) -> np.ndarray:
-        """Poses (6,) or (n, 6) -> DoF values [pitch, flap, row, surge, heave, dive]."""
+        """Poses (6,) or (n, 6) -> DoF values [roll, pitch, yaw, surge, sway, plunge]."""
         p = np.atleast_2d(poses)
         R = rpy_to_matrix(p[:, 3:6])
-        R_local = self.Q.T @ (R @ self.R_eq.T) @ self.Q
-        e = Rotation.from_matrix(R_local).as_euler("zxy", degrees=True)
-        rot = np.column_stack([self._pitch_sign * e[:, 0], e[:, 2], e[:, 1]])
-        trans = (p[:, :3] - self.p_eq) @ self.A_inv.T
+        R_lab = self.L.T @ (R @ self.R_eq.T) @ self.L
+        e = Rotation.from_matrix(R_lab).as_euler(self._seq, degrees=True)
+        rot = np.empty_like(e)
+        rot[:, self._cols] = e
+        trans = (p[:, :3] - self.p_eq) @ self.L
         out = np.column_stack([rot, trans])
         return out[0] if np.ndim(poses) == 1 else out
 
 
 @dataclass
 class MotionPlan:
-    """Time history of one run of one case about one equilibrium pose."""
+    """Time history of one run of one case. `frame` maps DoF values to poses."""
     case: Case
     frame: DofFrame
     mcfg: MotionConfig
@@ -127,6 +129,9 @@ class MotionPlan:
         self.t_startup = c.t_startup
         self.t_measure = c.t_measure
         self.t_total = c.t_total
+        self.means = np.array(c.means, dtype=float)
+        # Resting values: mean translations, no rotation.
+        self.rest_values = np.concatenate([np.zeros(3), self.means[3:]])
         # Per-DoF parameters as (index, amp, omega, phase_rad, wave, asym).
         self._active = [
             (j, m.amp, 2.0 * np.pi * m.freq, np.radians(m.phase), m.wave, m.asym)
@@ -134,17 +139,25 @@ class MotionPlan:
         ]
 
     # ------------------------------------------------------------------
-    def demand(self, t) -> np.ndarray:
-        """
-        Full-amplitude waveform at measurement time t (s, scalar or array):
-        shape (n, 6). This is the 'demand' column of the output files.
-        """
+    def oscillation(self, t) -> np.ndarray:
+        """Full-amplitude oscillation about the means at measurement time t: (n, 6)."""
         t = np.atleast_1d(np.asarray(t, dtype=float))
         out = np.zeros((t.size, len(DOFS)))
         corner = self.mcfg.triangle_corner_fraction
         for j, amp, omega, phase, wave, asym in self._active:
             out[:, j] = amp * waveform(wave, omega * t + phase, asym, corner)
         return out
+
+    def demand(self, t) -> np.ndarray:
+        """
+        Demanded DoF values (static offset + oscillation) at measurement time
+        t (s, scalar or array): shape (n, 6). The 'dem' columns of the files.
+        """
+        return self.means + self.oscillation(t)
+
+    def rest_pose(self) -> np.ndarray:
+        """Where the arm waits before and after the run."""
+        return self.frame.to_pose(self.rest_values)
 
     def envelope(self, tau) -> np.ndarray:
         """Amplitude factor 0..1 at run time tau."""
@@ -158,15 +171,19 @@ class MotionPlan:
 
     def dof_values(self, tau, stop_tau=None, stop_ramp_s=1.0) -> np.ndarray:
         """
-        Commanded DoF values (n, 6) at run time tau. If a stop was requested
-        at `stop_tau`, the amplitude additionally fades smoothly to zero over
-        `stop_ramp_s`, so the motion never halts abruptly.
+        Commanded DoF values (n, 6) at run time tau: the resting values plus
+        the envelope times (mean rotations + oscillation). If a stop was
+        requested at `stop_tau`, the envelope additionally fades smoothly to
+        zero over `stop_ramp_s`, so the motion never halts abruptly and
+        always ends at the resting pose.
         """
         tau = np.atleast_1d(np.asarray(tau, dtype=float))
         env = self.envelope(tau)
         if stop_tau is not None:
             env = env * cosine_fade((tau - stop_tau) / stop_ramp_s)
-        return env[:, None] * self.demand(tau - self.t_startup)
+        moving = self.oscillation(tau - self.t_startup)
+        moving[:, :3] += self.means[:3]
+        return self.rest_values + env[:, None] * moving
 
     def pose(self, tau, rpy_reference=None, **stop) -> np.ndarray:
         """Commanded TCP pose at scalar run time tau."""

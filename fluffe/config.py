@@ -6,12 +6,20 @@ Three files live in <repo>/config/:
     rig.json         hardware + motion-limit settings (edit by hand)
     safe_zone.json   facility geometry: walls, floor, ceiling, waterline
                      (edited from the GUI)
-    attachment.json  size of whatever hangs below the load cell (GUI)
+    attachment.json  propulsor size and where it hangs below the arm (GUI)
     gui_state.json   last-used paths and options (GUI, not version-controlled)
 
 All lengths are mm and all angles degrees unless the name says otherwise.
-Positions are in the ARM BASE frame, verified on this rig by jogging:
-+Z up, flow along -Y, +X toward the far flume wall.
+
+Two coordinate frames are used, both with their origin at the centre of the
+arm base (on its mounting plane) and both with z up:
+
+    LAB frame   +x downstream, +z up, +y = z cross x (to the left when
+                facing downstream). Everything the user sees is in this
+                frame: the safe zone, the six degrees of freedom, the data.
+    ARM BASE    the robot's own axes. On this rig, verified by jogging,
+                flow runs along base -Y and base +X points to the far wall.
+                rig.json -> frame says how the lab frame sits in it.
 
 Unknown keys in a file are ignored (with a warning) and missing keys take the
 defaults below, so files written by older versions keep loading.
@@ -70,87 +78,115 @@ def save_config(obj, path: Path) -> None:
 # ----------------------------------------------------------------------
 # Facility geometry ("safe zone")
 # ----------------------------------------------------------------------
+def _inch(inches: float) -> float:
+    return round(inches * 25.4, 3)
+
+
 @dataclass
 class SafeZone:
     """
-    Keep-in volume for the arm and everything attached to it, relative to
-    the arm base.
+    Keep-in volume for the arm and everything attached to it, in the LAB
+    frame (x downstream, y to the left facing downstream, z up; origin at
+    the centre of the arm base).
 
     Below `z_wall_top` every moving part must stay between the test-section
-    walls (x_min..x_max, y_min..y_max) and above the floor. Above the wall
-    tops only the ceiling applies, because the arm reaches over the wall.
-    Set z_wall_top = z_ceiling to make the walls extend all the way up.
+    walls (y_min..y_max), inside the streamwise limits (x_min..x_max) and
+    above the floor. Above the wall tops only the ceiling applies, because
+    the arm reaches in over the wall. Set z_wall_top = z_ceiling to make the
+    walls extend all the way up.
 
-    The defaults are PLACEHOLDERS. `confirmed` stays False until the user
-    has reviewed and saved the values from the GUI; the runner refuses to
-    drive real hardware while it is False.
+    Defaults are the facility as described by the lab (arm on the right-hand
+    side of the test section facing downstream, so the test section is at
+    +y); the two streamwise limits are still PLACEHOLDERS.
+    `confirmed` stays False until the user has reviewed and saved the values
+    from the GUI; the runner refuses to drive real hardware while it is False.
     """
-    x_min: float = 225.0        # near (arm-side) wall, inner face
-    x_max: float = 825.0        # far wall, inner face
-    y_min: float = -600.0       # downstream limit
-    y_max: float = 800.0        # upstream limit
-    z_floor: float = -800.0     # test-section floor
-    z_wall_top: float = -100.0  # top edge of the test-section walls
-    z_ceiling: float = 900.0    # lowest overhead obstruction
+    x_min: float = -800.0       # upstream limit            (PLACEHOLDER)
+    x_max: float = 600.0        # downstream limit          (PLACEHOLDER)
+    # Arm-base centre to the nearer wall: 6.5 in + half the 126 mm base.
+    y_min: float = _inch(6.5) + 126.0 / 2.0                  # 228.1
+    # The test section is 24 in wide.
+    y_max: float = _inch(6.5) + 126.0 / 2.0 + _inch(24.0)    # 837.7
+    # The arm base sits 1/4 in above the wall tops; the test section is
+    # 31 7/8 in deep; the ceiling is 23.75 in above the arm base.
+    z_floor: float = -_inch(0.25) - _inch(31.875)            # -815.975
+    z_wall_top: float = -_inch(0.25)                         # -6.35
+    z_ceiling: float = _inch(23.75)                          # 603.25
     margin_mm: float = 20.0     # extra clearance required everywhere
-    water_surface_z: float = -170.0   # free surface (water-level sensor later)
-    station_x: float = 525.0    # test-section centreline
-    station_y: float = 110.0    # streamwise measurement station
+    # Typical water depth 24 in (a water-level sensor will set this later).
+    water_surface_z: float = -_inch(0.25) - _inch(31.875) + _inch(24.0)  # -206.375
+    # The zero position of the propulsor: abeam of the arm base (the arm
+    # reaches straight across the flow) and midway between the walls.
+    station_x: float = 0.0
+    station_y: float = _inch(6.5) + 126.0 / 2.0 + _inch(12.0)  # centreline, 532.9
     confirmed: bool = False
 
 
 @dataclass
 class Attachment:
     """
-    Envelope of everything below the load cell, as a box centred on the
-    load-cell axis and hanging down from its tool-side face.
+    What hangs below the arm's end flange, along the flange axis: a sting
+    carrying the load cell, then the propulsor.
+
+    For collision checks the propulsor is a box: span (downward) x chord
+    (streamwise at rest) x thickness, centred on the flange axis. If it is
+    mounted off-centre along the chord, raise `chord_overhang_fraction` to
+    the larger fraction of the chord on one side of the axis (0.5 = mounted
+    at mid-chord, 0.75 = at quarter chord); the box grows to cover it.
     """
-    length_mm: float = 90.0     # chordwise extent
-    width_mm: float = 20.0      # thickness
-    height_mm: float = 320.0    # spanwise extent below the load cell
-    loadcell_to_flange_mm: float = 200.0  # arm flange -> load-cell tool face
+    top_to_flange_mm: float = 160.0       # arm flange -> top of the propulsor
+    span_mm: float = 140.0                # propulsor span (below its top)
+    chord_mm: float = 90.0                # maximum chord
+    thickness_mm: float = 20.0            # maximum thickness
+    chord_overhang_fraction: float = 0.5
+    loadcell_to_flange_mm: float = _inch(5.25)   # arm flange -> load cell, 133.35
 
 
 # ----------------------------------------------------------------------
 # rig.json
 # ----------------------------------------------------------------------
 @dataclass
-class AxesConfig:
+class FrameConfig:
     """
-    Unit vectors, in the arm base frame, for each degree of freedom.
+    How the lab frame sits in the arm base frame, and how the three
+    rotations combine.
 
-    Translations: direction of positive motion.
-    Rotations:    rotation axis (right-hand rule gives positive angle).
-    The three rotation axes must be mutually perpendicular.
+    The six degrees of freedom are fixed by the lab frame:
+        surge, sway, plunge   translation along +x, +y, +z   (mm)
+        roll, pitch, yaw      rotation about   +x, +y, +z   (deg, right-hand rule)
 
-    Defaults for this rig (base +Z up, flow along -Y, +X to the far wall):
-      surge + = upstream, heave + = toward the far wall, dive + = deeper,
-      pitch about the span (+ = leading edge toward +X, i.e. positive angle
-      of attack giving lift along +heave), flap about the streamwise axis,
-      row about the cross-stream axis.
+    `downstream_in_base` is the lab +x direction in arm-base coordinates.
+    The arm is assumed to stand upright, so lab z = base z and the vector
+    must be horizontal.
+
+    `yaw_axis` picks the order in which simultaneous rotations combine:
+        "body"  R = Rx(roll) Ry(pitch) Rz(yaw): roll is about the fixed
+                streamwise axis and yaw about the propulsor's own span axis,
+                however it is tilted (a flapping fin that also twists).
+        "lab"   R = Rz(yaw) Ry(pitch) Rx(roll): yaw is about the fixed
+                vertical and roll about the propulsor's own chord axis (the
+                ship / aircraft convention).
+    The two are identical whenever only one rotation is used.
     """
-    pitch: list = field(default_factory=lambda: [0.0, 0.0, -1.0])
-    flap: list = field(default_factory=lambda: [0.0, 1.0, 0.0])
-    row: list = field(default_factory=lambda: [1.0, 0.0, 0.0])
-    surge: list = field(default_factory=lambda: [0.0, 1.0, 0.0])
-    heave: list = field(default_factory=lambda: [1.0, 0.0, 0.0])
-    dive: list = field(default_factory=lambda: [0.0, 0.0, -1.0])
+    downstream_in_base: list = field(default_factory=lambda: [0.0, -1.0, 0.0])
+    yaw_axis: str = "body"
 
 
 @dataclass
 class ArmConfig:
     ip: str = "192.168.1.235"
-    # Tool frame: TCP sits on the flange axis at the load-cell tool face
-    # (plus pivot_below_loadcell_mm); tool_yaw_deg is the TCP-offset yaw
-    # already used by the existing rig scripts.
+    # Tool frame: TCP sits on the flange axis at the load cell (plus
+    # pivot_below_loadcell_mm); tool_yaw_deg is the TCP-offset yaw already
+    # used by the existing rig scripts.
     tool_yaw_deg: float = 142.2
-    # Direction of the propulsor chord (attachment "length"), as a rotation
-    # about tool z from tool x. 54.9 deg = load-cell +x on this rig.
+    # Direction of the propulsor chord, as a rotation about tool z from
+    # tool x. 54.9 deg = load-cell +x on this rig.
     chord_angle_in_tool_deg: float = 54.9
     # Rotations pivot about the TCP. 0 puts the pivot at the load cell.
     pivot_below_loadcell_mm: float = 0.0
-    # Orientation at rest [roll, pitch, yaw]: tool pointing straight down,
-    # yaw = calibrated zero pitch angle.
+    # TCP orientation at rest, as the controller's [roll, pitch, yaw] in the
+    # ARM BASE frame: tool pointing straight down, yaw = calibrated zero
+    # angle of attack.
     equilibrium_rpy_deg: list = field(default_factory=lambda: [180.0, 0.0, 147.67])
     # Joint angles used to seed the simulation when the real arm's angles
     # are not available (elbow-up, tool-down posture near the station).
@@ -164,11 +200,12 @@ class ArmConfig:
     # Gentle point-to-point moves (positioning, return to neutral).
     transit_speed_mm_s: float = 30.0
     transit_acc_mm_s2: float = 200.0
+    transit_speed_deg_s: float = 5.0   # slow re-orientation (go to position, straighten)
     stop_ramp_s: float = 2.0           # amplitude fade-out when Stop is pressed
     hold_after_motion_s: float = 0.5   # settle time before leaving servo mode
     auto_recover_after_error: bool = True  # return to neutral after an arm fault
 
-    air_clearance_mm: float = 50.0        # attachment/load cell above water when raised
+    air_clearance_mm: float = 40.0        # propulsor/load cell above water when raised
     arm_water_clearance_mm: float = 40.0  # arm flange must stay this far above water
 
     # Collision model: capsules around the arm links and the sting.
@@ -185,7 +222,7 @@ class ArmConfig:
     max_joint_acc_deg_s2: float = 900.0
     max_tcp_speed_mm_s: float = 700.0
     max_tcp_acc_mm_s2: float = 6000.0
-    max_tilt_deg: float = 60.0         # largest allowed flap/row excursion
+    max_tilt_deg: float = 60.0         # largest allowed roll/pitch excursion
 
     # Before streaming starts the arm must already be at the first set-point.
     start_tol_mm: float = 2.0
@@ -211,13 +248,16 @@ class MotionConfig:
 @dataclass
 class DaqConfig:
     channels: str = "Dev1/ai0:5"       # six gauge voltages, in calibration order
-    rate_hz: float = 1000.0            # hardware sample clock
+    rate_hz: float = 1000.0            # hardware sample clock (the GUI overrides it)
     terminal_config: str = "DEFAULT"
     cal_file: str = "FT75200/FT75200.cal"   # relative to the repo root
     # Abort a case if any axis moves this fraction of its rating away from
     # the at-rest reading, or any gauge nears the +/-10 V rail. 0 disables.
     overload_fraction: float = 0.9
     saturation_volts: float = 9.8
+    # Zeroing: settle for zero_wait_s, then average for zero_duration_s.
+    zero_duration_s: float = 10.0
+    zero_wait_s: float = 10.0
 
 
 @dataclass
@@ -230,13 +270,14 @@ class FlumeConfig:
     # Linear calibration: 40 Hz (setting 4000) gives about 80 cm/s.
     setting_per_cm_s: float = 50.0
     max_setting: int = 5000            # 50 Hz
-    settle_s: float = 60.0             # wait after a speed change
+    settle_s: float = 30.0             # extra wait in a case that changes the speed
+    zero_settle_s: float = 120.0       # wait for still water before an auto zero
 
 
 @dataclass
 class RigConfig:
     arm: ArmConfig = field(default_factory=ArmConfig)
-    axes: AxesConfig = field(default_factory=AxesConfig)
+    frame: FrameConfig = field(default_factory=FrameConfig)
     motion: MotionConfig = field(default_factory=MotionConfig)
     daq: DaqConfig = field(default_factory=DaqConfig)
     flume: FlumeConfig = field(default_factory=FlumeConfig)
@@ -247,10 +288,13 @@ class GuiState:
     spreadsheet: str = ""
     output_dir: str = ""
     wait_s: float = 10.0
+    sample_rate_hz: float = 1000.0
+    addendum: str = ""
     include_inertial: bool = False
     dry_between_runs: bool = False
-    stop_pumps_at_end: bool = True
+    auto_zero: bool = False
     simulate: bool = False
+    phase_average: bool = False        # force/moment graphs: phase-averaged view
 
 
 # ----------------------------------------------------------------------

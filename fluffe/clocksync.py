@@ -163,8 +163,15 @@ class DaqRecorder(threading.Thread):
             self.join(timeout=5.0)
 
     def block(self, first: int, count: int) -> np.ndarray:
-        """Samples [first, first + count) as an array (count, 6) of volts."""
+        """Samples [first, first + count) as an array (<= count, 6) of volts."""
         with self._lock:
-            data = (np.vstack(self._blocks) if self._blocks
-                    else np.empty((0, self.daq.n_channels)))
-        return data[first:first + count]
+            blocks = list(self._blocks)
+        out, start = [], 0          # copy only the blocks that overlap the range
+        for b in blocks:
+            lo, hi = max(first - start, 0), min(first + count - start, len(b))
+            if lo < hi:
+                out.append(b[lo:hi])
+            start += len(b)
+            if start >= first + count:
+                break
+        return np.vstack(out) if out else np.empty((0, self.daq.n_channels))

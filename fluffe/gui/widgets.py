@@ -29,7 +29,16 @@ _LEVEL_COLOURS = {"error": QColor("#b42318"), "warning": QColor("#9a5b00"),
 
 # ----------------------------------------------------------------------
 class PenguinProgress(QWidget):
-    """Progress bar for the whole series, with a penguin swimming along it."""
+    """
+    Progress bar for the whole series, with a penguin swimming along it.
+
+    The bar is shorter than the widget so that the CENTRE of the penguin is
+    the reading: it sits on the left end of the bar at 0 % and on the right
+    end at 100 %. A vertical blue line behind the penguin marks the exact
+    position.
+    """
+
+    _MARKER = QColor("#257de0")
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -57,27 +66,46 @@ class PenguinProgress(QWidget):
         self.update()
 
     # ------------------------------------------------------------------
+    def _layout(self):
+        """(penguin size, bar rectangle, width reserved for the percentage)."""
+        r = QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        size = r.height() * 0.56                 # penguin body length scale
+        text_w = self.fontMetrics().horizontalAdvance("100%") + 14
+        pad = size * 1.05                        # room for half a penguin
+        bar = QRectF(r.left() + pad, r.top() + r.height() * 0.22,
+                     max(10.0, r.width() - 2 * pad - text_w), r.height() * 0.56)
+        return size, bar, text_w
+
+    def marker_x(self) -> float:
+        """Horizontal position of the reading (the centre of the penguin)."""
+        _, bar, _ = self._layout()
+        return bar.left() + self._fraction * bar.width()
+
+    def bar_span(self):
+        """(left, right) ends of the bar: the 0 % and 100 % positions."""
+        _, bar, _ = self._layout()
+        return bar.left(), bar.right()
+
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         r = QRectF(self.rect()).adjusted(1, 1, -1, -1)
-        size = r.height() * 0.62                 # penguin body length scale
-        pad = size * 0.95
-        x_pen = r.left() + pad + self._fraction * (r.width() - 2 * pad)
+        size, bar, text_w = self._layout()
+        x_pen = self.marker_x()
 
         # Track, then the water the penguin has swum through.
         track = QPainterPath()
-        track.addRoundedRect(r, 8, 8)
+        track.addRoundedRect(bar, 6, 6)
         p.fillPath(track, QColor("#eef3f8"))
         p.save()
         p.setClipPath(track)
-        p.fillRect(QRectF(r.left(), r.top(), x_pen - r.left(), r.height()),
+        p.fillRect(QRectF(bar.left(), bar.top(), x_pen - bar.left(), bar.height()),
                    QColor("#9cc8f2"))
         p.setPen(QPen(QColor(255, 255, 255, 150), 1.5))
-        for k in range(3):                       # drifting ripples
-            y = r.top() + r.height() * (0.25 + 0.25 * k)
+        for k in range(2):                       # drifting ripples
+            y = bar.top() + bar.height() * (0.33 + 0.34 * k)
             wave = QPainterPath()
-            x = r.left()
+            x = bar.left()
             wave.moveTo(x, y)
             while x < x_pen - size:
                 x += 6
@@ -87,15 +115,19 @@ class PenguinProgress(QWidget):
         p.setPen(QPen(QColor("#b5c2d0"), 1))
         p.drawPath(track)
 
-        # Percentage, in the text colour, at the far end.
+        # Percentage, in the text colour, beyond the end of the bar.
         p.setPen(QColor("#333333"))
         font = QFont(self.font())
         font.setBold(True)
         p.setFont(font)
-        p.drawText(r.adjusted(0, 0, -10, 0), Qt.AlignRight | Qt.AlignVCenter,
-                   f"{100 * self._fraction:.0f}%")
+        p.drawText(QRectF(r.right() - text_w, r.top(), text_w, r.height()),
+                   Qt.AlignRight | Qt.AlignVCenter, f"{100 * self._fraction:.0f}%")
 
-        self._draw_penguin(p, x_pen, r.center().y() + 1.5 * math.sin(self._phase * 0.5),
+        # The reading: a vertical line at the penguin's centre, drawn first
+        # so that the penguin swims in front of it.
+        p.setPen(QPen(self._MARKER, 2))
+        p.drawLine(QPointF(x_pen, r.top() + 1), QPointF(x_pen, r.bottom() - 1))
+        self._draw_penguin(p, x_pen, bar.center().y() + 1.5 * math.sin(self._phase * 0.5),
                            size)
         p.end()
 

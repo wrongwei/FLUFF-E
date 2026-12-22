@@ -5,6 +5,7 @@ scipy
 openpyxl
 PySide6
 pyqtgraph
+matplotlib
 nidaqmx
 xarm-python-sdk
 pymodbus

@@ -94,6 +94,23 @@ def nearest_angles(angles_deg, reference_deg) -> np.ndarray:
     return a - 360.0 * np.round((a - ref) / 360.0)
 
 
+def lab_to_base(downstream_in_base) -> np.ndarray:
+    """
+    Rotation L whose columns are the lab axes (x downstream, y = z cross x,
+    z up) written in arm-base coordinates:  p_base = L @ p_lab.
+
+    The arm stands upright, so lab z is base z and `downstream_in_base`
+    must be horizontal.
+    """
+    x = np.asarray(downstream_in_base, dtype=float)
+    if x.shape != (3,) or abs(x[2]) > 1e-9 or np.linalg.norm(x) == 0:
+        raise ValueError("downstream_in_base must be a horizontal 3-vector "
+                         "in the arm base frame, e.g. [0, -1, 0]")
+    x = x / np.linalg.norm(x)
+    z = np.array([0.0, 0.0, 1.0])
+    return np.column_stack([x, np.cross(z, x), z])
+
+
 def tool_matrix(tcp_offset) -> np.ndarray:
     """Flange -> TCP transform from an xArm TCP offset [x,y,z,roll,pitch,yaw]."""
     return pose_to_matrix(tcp_offset)

@@ -2,16 +2,17 @@
 safety.py -- offline pre-check of every motion, before anything moves.
 
 For each case the checker simulates the complete motion of the arm with the
-kinematic model -- the descent from the neutral pose, the start-up ramp, the
-measured periods and the cool-down, and (if requested) the same motion again
-in air for the inertial measurement -- and verifies at every time step that
+kinematic model -- the move from the neutral pose to the case's resting pose,
+the start-up ramp, the measured periods and the cool-down, and (if requested)
+the same motion again in air for the inertial measurement -- and verifies at
+every time step that
 
   * the pose is reachable and no joint is near its limit,
   * joint and TCP speeds and accelerations stay inside the configured limits,
-  * no part of the arm, sting or attachment leaves the safe zone (walls,
+  * no part of the arm, sting or propulsor leaves the safe zone (walls,
     floor, ceiling) or touches another part of the arm,
   * the arm itself stays out of the water, and
-  * for runs in air, the attachment stays clear of the water.
+  * for runs in air, the propulsor stays clear of the water.
 
 A case that fails gets error flag 1 and is never sent to the arm. The runner
 repeats the reachability check with the controller's own inverse kinematics
@@ -32,14 +33,15 @@ from .config import RigConfig, SafeZone, Attachment
 from .geometry import RigGeometry
 from .motion import DofFrame, MotionPlan
 
-_MOVING_PARTS = ("upper_arm", "forearm", "wrist", "sting", "attachment")
+_MOVING_PARTS = ("upper_arm", "forearm", "wrist", "sting", "propulsor")
 _ARM_PARTS = ("upper_arm", "forearm", "wrist", "_flange")
 # Pairs of parts that could physically meet.
 _SELF_PAIRS = [("wrist", "base"), ("wrist", "upper_arm"),
                ("sting", "base"), ("sting", "upper_arm"), ("sting", "forearm"),
-               ("attachment", "base"), ("attachment", "upper_arm"),
-               ("attachment", "forearm")]
+               ("propulsor", "base"), ("propulsor", "upper_arm"),
+               ("propulsor", "forearm")]
 _LINE_STEP_MM = 10.0
+_ANGLE_STEP_DEG = 1.0
 _MAX_PROBLEMS = 4
 
 
@@ -49,7 +51,7 @@ class CaseCheck:
     number: int
     problems: list = field(default_factory=list)   # empty = feasible
     metrics: dict = field(default_factory=dict)    # peak speeds etc.
-    air_pose: list = None                          # equilibrium for the air run
+    air_lift: float = None                         # how far the air run is raised (mm)
 
     @property
     def ok(self) -> bool:
@@ -88,6 +90,10 @@ class MotionChecker:
 
     def zone_problem(self, body):
         z, m = self.zone, self.zone.margin_mm
+        # The wall nearer the arm base (y = 0) is the "near" wall.
+        near, far = (("y_min", "y_max") if abs(z.y_min) <= abs(z.y_max)
+                     else ("y_max", "y_min"))
+        wall = {near: f"near wall ({near})", far: f"far wall ({far})"}
         for name in _MOVING_PARTS:
             pts, r = body[name]
             label = name.replace("_", " ")
@@ -96,11 +102,12 @@ class MotionChecker:
             low = pts[pts[:, 2] - r < z.z_wall_top]    # below the wall tops
             if not len(low):
                 continue
+            low = self.geo.to_lab(low)                 # the zone is in lab axes
             for bad, what in (
-                    (low[:, 0] - r < z.x_min + m, "near wall (x_min)"),
-                    (low[:, 0] + r > z.x_max - m, "far wall (x_max)"),
-                    (low[:, 1] - r < z.y_min + m, "downstream limit (y_min)"),
-                    (low[:, 1] + r > z.y_max - m, "upstream limit (y_max)"),
+                    (low[:, 1] - r < z.y_min + m, wall["y_min"]),
+                    (low[:, 1] + r > z.y_max - m, wall["y_max"]),
+                    (low[:, 0] - r < z.x_min + m, "upstream limit (x_min)"),
+                    (low[:, 0] + r > z.x_max - m, "downstream limit (x_max)"),
                     (low[:, 2] - r < z.z_floor + m, "floor")):
                 if bad.any():
                     return f"{label} would hit the {what}"
@@ -111,8 +118,8 @@ class MotionChecker:
         for name in _ARM_PARTS:
             if (body[name][0][:, 2] < z + self.arm.arm_water_clearance_mm).any():
                 return "the arm itself would enter the water"
-        if in_air and (body["attachment"][0][:, 2] < z).any():
-            return "the attachment would touch the water during the run in air"
+        if in_air and (body["propulsor"][0][:, 2] < z).any():
+            return "the propulsor would touch the water during the run in air"
         return None
 
     def self_problem(self, body):
@@ -163,6 +170,27 @@ class MotionChecker:
                 raise _Infeasible(f"{what}: {problem}")
         return q
 
+    def march_dofs(self, q, frame: DofFrame, v_from, v_to, what, in_air=False):
+        """
+        Simulate a slow move between two sets of DoF values, every value
+        changing in proportion (how the runner's glide moves the arm).
+        Returns the final joint angles; raises _Infeasible on any problem.
+        """
+        v_from, v_to = np.asarray(v_from, float), np.asarray(v_to, float)
+        n = max(1, int(np.ceil(max(
+            np.abs(v_to[:3] - v_from[:3]).max() / _ANGLE_STEP_DEG,
+            np.linalg.norm(v_to[3:] - v_from[3:]) / _LINE_STEP_MM))))
+        values = v_from + np.linspace(0.0, 1.0, n + 1)[:, None] * (v_to - v_from)
+        R, p = frame.rotation(values), frame.position(values)
+        T = np.eye(4)
+        for k in range(n + 1):
+            T[:3, :3], T[:3, 3] = R[k], p[k]
+            q = self._solve(T, q, what)
+            problem = self.config_problem(q, in_air)
+            if problem:
+                raise _Infeasible(f"{what}: {problem}")
+        return q
+
     def _segments(self, case: Case):
         """Run-time intervals that need simulating: the whole run, or -- when
         the pattern repeats every period -- ramps plus one measured period."""
@@ -181,9 +209,9 @@ class MotionChecker:
         soft = []
         for taus in segments:
             values = plan.dof_values(taus)
-            tilt = np.abs(values[:, 1:3]).max() if len(values) else 0.0
+            tilt = np.abs(values[:, 0:2]).max() if len(values) else 0.0
             if tilt > arm.max_tilt_deg:
-                raise _Infeasible(f"{what}: flap/row excursion {tilt:.0f} deg "
+                raise _Infeasible(f"{what}: roll/pitch excursion {tilt:.0f} deg "
                                   f"exceeds {arm.max_tilt_deg:g} deg")
             R = plan.frame.rotation(values)
             p = plan.frame.position(values)
@@ -238,31 +266,56 @@ class MotionChecker:
         if self._q_neutral is None:
             T = kin.pose_to_matrix(self.geo.neutral_pose())
             q = self._solve(T, self.seed, "neutral pose")
-            problem = self.config_problem(q, in_air=True)
+            # Not "in air": under a low ceiling the tip may still be wet
+            # at neutral (see warnings()), which is not a collision.
+            problem = self.config_problem(q, in_air=False)
             if problem:
                 raise _Infeasible(f"neutral pose: {problem}")
             self._q_neutral = q
         return self._q_neutral.copy()
 
     def check_rig(self) -> list:
-        """Problems with the neutral pose itself. If any, no case can run."""
+        """Problems with the settings or the resting poses. If any, nothing can run."""
+        problems = self.geo.problems()
+        if problems:
+            return problems
         try:
-            self.neutral_joints()
+            q = self.neutral_joints()
+            # The station line between neutral and the dry height is used
+            # whenever the load cell is lifted out between runs.
+            self.march_line(q, self.geo.neutral_pose(), self.geo.dry_pose(),
+                            "lift between neutral and the dry height")
         except _Infeasible as e:
             return [str(e)]
         return []
 
-    def plan(self, case: Case, eq_pose) -> MotionPlan:
-        return MotionPlan(case, DofFrame(self.rig.axes, eq_pose), self.rig.motion)
+    def warnings(self) -> list:
+        """Things the user should know that do not stop a series."""
+        geo = self.geo
+        if geo.neutral_shortfall_mm < 0.5:
+            return []
+        tip = geo.tip_immersion_at_neutral_mm()
+        where = (f"its tip stays {tip:.0f} mm under water" if tip > 0 else
+                 f"its tip is only {-tip:.0f} mm above the water")
+        return [f"The ceiling stops the arm from lifting the propulsor fully "
+                f"clear of the water: at the neutral pose {where}. Runs in air "
+                f"may not be possible."]
 
-    def air_pose_for(self, case: Case) -> np.ndarray:
-        """Equilibrium pose that keeps the whole motion clear of the water."""
-        plan = self.plan(case, self.geo.neutral_pose())
+    def frame(self, lift_mm: float = 0.0) -> DofFrame:
+        """DoF values <-> arm poses, about the zero position (raised by `lift_mm`)."""
+        return DofFrame(self.rig.frame, self.geo.zero_pose(lift_mm))
+
+    def plan(self, case: Case, lift_mm: float = 0.0) -> MotionPlan:
+        return MotionPlan(case, self.frame(lift_mm), self.rig.motion)
+
+    def air_lift_for(self, case: Case) -> float:
+        """How far the motion must be raised to keep the propulsor out of the water."""
+        plan = self.plan(case)
         taus = np.concatenate(self._segments(case)[0])
         values = plan.dof_values(taus)
         low = self.geo.lowest_point(plan.frame.rotation(values),
                                     plan.frame.position(values)[:, 2] - plan.frame.p_eq[2])
-        return self.geo.air_pose(low)
+        return self.geo.air_lift(low)
 
     def check_case(self, case: Case, inertial: bool = False) -> CaseCheck:
         """Full pre-check of one case. Never raises for an infeasible case."""
@@ -279,41 +332,64 @@ class MotionChecker:
             q_neutral = self.neutral_joints()
             neutral = self.geo.neutral_pose()
 
-            # In water: descend from neutral, then the oscillation.
-            water = self.geo.water_pose(case.depth_mm)
-            q = self.march_line(q_neutral, neutral, water, "descent into the water")
-            _, soft = self.march_motion(q, self.plan(case, water), "in water",
-                                        False, result.metrics)
+            # In water: travel from neutral to the resting pose, then the run.
+            plan = self.plan(case)
+            q = self.march_line(q_neutral, neutral, plan.rest_pose(),
+                                "move to the starting position")
+            _, soft = self.march_motion(q, plan, "in water", False, result.metrics)
             result.problems += soft
 
-            # In air (inertial run): rise from neutral if needed, oscillate.
+            # In air (inertial run): the same motion, raised clear of the water.
             if inertial:
-                air = self.air_pose_for(case)
-                result.air_pose = [float(v) for v in air]
-                q = self.march_line(q_neutral, neutral, air, "move to the in-air pose",
-                                    in_air=True)
-                _, soft = self.march_motion(q, self.plan(case, air), "in air",
-                                            True, result.metrics)
+                result.air_lift = float(self.air_lift_for(case))
+                plan = self.plan(case, result.air_lift)
+                q = self.march_line(q_neutral, neutral, plan.rest_pose(),
+                                    "move to the in-air position", in_air=True)
+                _, soft = self.march_motion(q, plan, "in air", True, result.metrics)
                 result.problems += soft
         except _Infeasible as e:
             result.problems.append(str(e))
         result.problems = result.problems[:_MAX_PROBLEMS]
         return result
 
+    def check_goto(self, values) -> list:
+        """
+        Problems with moving from neutral to the DoF values `values` (6,):
+        a straight translation with the propulsor upright, then the rotation
+        in place.
+        """
+        values = np.asarray(values, dtype=float)
+        tilt = np.abs(values[:2]).max()
+        if tilt > self.arm.max_tilt_deg:
+            return [f"roll/pitch of {tilt:.0f} deg exceeds {self.arm.max_tilt_deg:g} deg"]
+        frame = self.frame()
+        upright = np.concatenate([np.zeros(3), values[3:]])
+        try:
+            q = self.march_line(self.neutral_joints(), self.geo.neutral_pose(),
+                                frame.to_pose(upright), "move to the position")
+            self.march_dofs(q, frame, upright, values, "rotate to the position")
+        except _Infeasible as e:
+            return [str(e)]
+        return []
+
     def check_approach(self, q_now_rad, pose_now) -> list:
         """
         Problems with bringing the arm from where it is now to the neutral
-        pose: straight up to the neutral height first, then across.
+        pose: straighten up in place, lift straight up to the neutral height,
+        then move across.
         """
         neutral = self.geo.neutral_pose()
-        pose_now = np.asarray(pose_now, float)
-        above = pose_now.copy()
-        above[2] = max(pose_now[2], neutral[2])
+        frame = self.frame()
         try:
-            q = self.march_line(np.asarray(q_now_rad, float), pose_now, above,
-                                "lift to the neutral height", in_air=False)
-            self.march_line(q, above, neutral, "move across to the neutral pose",
-                            in_air=False)
+            q = np.asarray(q_now_rad, float)
+            values = frame.from_pose(pose_now)
+            upright = np.concatenate([np.zeros(3), values[3:]])
+            q = self.march_dofs(q, frame, values, upright, "straighten up")
+            start = frame.to_pose(upright)
+            above = start.copy()
+            above[2] = max(start[2], neutral[2])
+            q = self.march_line(q, start, above, "lift to the neutral height")
+            self.march_line(q, above, neutral, "move across to the neutral pose")
         except _Infeasible as e:
             return [str(e)]
         return []
@@ -325,12 +401,11 @@ class MotionChecker:
         Returns [(label, pose), ...].
         """
         out = [("neutral", self.geo.neutral_pose())]
-        eqs = [("in water", self.geo.water_pose(case.depth_mm))]
+        plans = [("in water", self.plan(case))]
         if inertial:
-            eqs.append(("in air", self.air_pose_for(case)))
+            plans.append(("in air", self.plan(case, self.air_lift_for(case))))
         t = np.linspace(0.0, min(case.t_measure, case.period), n, endpoint=False)
-        for label, eq in eqs:
-            plan = self.plan(case, eq)
-            out.append((label, eq))
+        for label, plan in plans:
+            out.append((label, plan.rest_pose()))
             out += [(label, pose) for pose in plan.frame.to_pose(plan.demand(t))]
         return out

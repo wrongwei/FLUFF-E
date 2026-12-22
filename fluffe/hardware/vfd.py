@@ -68,6 +68,7 @@ class ModbusPumps(Pumps):
 
 class DisabledPumps(Pumps):
     """Used when flume control is switched off in rig.json: does nothing."""
+    enabled = False
 
     def set_setting(self, setting):
         pass

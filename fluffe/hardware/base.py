@@ -108,6 +108,7 @@ class Daq:
 
 class Pumps:
     """The water-channel pump drives, all set to the same value."""
+    enabled: bool = True        # False: flume control is switched off in rig.json
 
     def set_setting(self, setting: int) -> None:
         """Write the frequency command (Hz x 100) to every drive."""

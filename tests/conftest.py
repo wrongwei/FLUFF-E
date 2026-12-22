@@ -32,9 +32,9 @@ def make_sheet(path, rows) -> Path:
 
 
 def quick_case(**overrides) -> dict:
-    """A short, gentle case: 3 deg pitch at 2 Hz, 2 periods, 1 start-up period."""
-    case = dict(pitch_amp=3, pitch_freq=2, n_periods=2, n_startup=1,
-                depth_mm=150, flume_speed_cm_s=20)
+    """A short, gentle case: 3 deg yaw at 2 Hz, 2 periods, 1 start-up period."""
+    case = dict(yaw_amp=3, yaw_freq=2, n_periods=2, n_startup=1,
+                plunge_mean=-50, flume_speed_cm_s=20)
     case.update(overrides)
     return case
 
@@ -48,9 +48,17 @@ class Env:
         self.out_dir = self.tmp / "data"
         self.rig_cfg = cfg.RigConfig()
         self.rig_cfg.flume.settle_s = 0.1
+        self.rig_cfg.flume.zero_settle_s = 0.2
+        self.rig_cfg.daq.zero_duration_s = 0.3
+        self.rig_cfg.daq.zero_wait_s = 0.05
         self.rig_cfg.arm.stop_ramp_s = 0.5
         self.rig_cfg.arm.hold_after_motion_s = 0.05
+        self.rig_cfg.arm.transit_speed_deg_s = 60.0     # quick manual rotations
         cfg.save(self.rig_cfg, self.config_dir)
+        # A high ceiling, so runs in air are possible; the real (low) ceiling
+        # has its own tests.
+        self.zone = cfg.SafeZone(z_ceiling=900.0)
+        cfg.save(self.zone, self.config_dir)
         self.events = []
         self.control = None
         self.rig = None
@@ -63,11 +71,21 @@ class Env:
                            cfg.load(cfg.SafeZone, self.config_dir),
                            cfg.load(cfg.Attachment, self.config_dir))
 
-    def runner(self, spreadsheet, answers=True, on_event=None, **options):
-        """Build a SeriesRunner on a fresh simulated rig (not yet started)."""
-        self.events = []
+    def new_rig(self):
+        """A fresh simulated rig built from the saved settings."""
         self.rig = build_rig(cfg.load(cfg.RigConfig, self.config_dir),
                              self.geometry(), simulate=True, sim_time_scale=200.0)
+        return self.rig
+
+    def job(self, job_class, request, answers=True, on_event=None, rig="keep"):
+        """
+        Build any runner job (not yet started) wired to this Env's event list
+        and controls. rig="keep" reuses the current simulated rig (so the arm
+        is where the last job left it), "new" builds a fresh one.
+        """
+        self.events = []
+        if rig == "new" or self.rig is None:
+            self.new_rig()
         self.questions = []
 
         def ask(title, text):
@@ -80,10 +98,14 @@ class Env:
                 on_event(kind, data)
 
         self.control = Control(threading.Event(), threading.Event(), ask)
+        return job_class(request, emit, self.control, rig=self.rig)
+
+    def runner(self, spreadsheet, answers=True, on_event=None, **options):
+        """Build a SeriesRunner on a fresh simulated rig (not yet started)."""
         options.setdefault("wait_s", 0.05)
         request = SeriesRequest(str(spreadsheet), str(self.out_dir), simulate=True,
                                 config_dir=str(self.config_dir), **options)
-        return SeriesRunner(request, emit, self.control, rig=self.rig)
+        return self.job(SeriesRunner, request, answers, on_event, rig="new")
 
     def run(self, spreadsheet, **kwargs) -> str:
         return self.runner(spreadsheet, **kwargs).run()
@@ -95,6 +117,10 @@ class Env:
     def files(self, pattern="*.txt"):
         folder = self.out_dir / "series"
         return sorted(p.name for p in folder.glob(pattern)) if folder.exists() else []
+
+    def zero_files(self):
+        folder = self.out_dir / "Zeros"
+        return sorted(folder.glob("zeros_*.txt")) if folder.exists() else []
 
     def flags(self, spreadsheet):
         s = CaseSheet.load(spreadsheet)

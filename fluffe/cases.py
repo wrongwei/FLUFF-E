@@ -4,7 +4,9 @@ cases.py -- test-case definition and spreadsheet I/O.
 A spreadsheet (.xlsx or .csv) holds one case per row. Columns (header names
 are matched case-insensitively; unit suffixes are optional):
 
-    For each DoF in pitch, flap, row (deg) and surge, heave, dive (mm):
+    For each DoF in roll, pitch, yaw (deg, about lab x, y, z) and
+    surge, sway, plunge (mm, along lab x, y, z; x downstream, z up):
+        <dof>_mean_<unit>  static (mean) offset from the zero position (blank = 0)
         <dof>_amp_<unit>   amplitude                       (blank = 0, DoF unused)
         <dof>_freq_hz      frequency
         <dof>_phase_deg    phase offset                    (blank = 0)
@@ -12,10 +14,14 @@ are matched case-insensitively; unit suffixes are optional):
         <dof>_asym         amplitude fraction in (0, 1]    (blank = 1, symmetric)
     n_periods          measured periods N_p (of the lowest frequency used)
     n_startup          start-up periods N_s (same number for cool-down)
-    depth_mm           immersion depth of the propulsor mid-span
     flume_speed_cm_s   flow speed
     isDone             0/1, set to 1 when the case has been recorded
     error              0 ok, 1 motion not possible, 2 error during the run
+
+The zero position (every mean offset 0) is: propulsor midway between the
+test-section walls, abeam of the arm base, its top at the water surface,
+unrotated. So plunge_mean_mm = -50 puts the top of the propulsor 50 mm under
+water; it is the equilibrium immersion depth.
 
 The case number is the row's position among the data rows (first data row =
 case 1). Any other columns are kept untouched.
@@ -34,31 +40,36 @@ from pathlib import Path
 
 from .waveforms import WAVEFORMS, normalise_wave_name
 
-ROT_DOFS = ("pitch", "flap", "row")
-TRANS_DOFS = ("surge", "heave", "dive")
+ROT_DOFS = ("roll", "pitch", "yaw")          # about lab x, y, z
+TRANS_DOFS = ("surge", "sway", "plunge")     # along lab x, y, z
 DOFS = ROT_DOFS + TRANS_DOFS            # column order used everywhere
+# Names used by the first version of this program. "pitch" meant something
+# else then (rotation about the span, now yaw), so an old spreadsheet must
+# never be read silently.
+_OLD_DOFS = ("flap", "row", "heave", "dive")
 DOF_UNITS = {d: "deg" for d in ROT_DOFS} | {d: "mm" for d in TRANS_DOFS}
 
 ERR_NONE, ERR_INFEASIBLE, ERR_RUNTIME = 0, 1, 2
 
 # Canonical header for each internal key, in template order.
 _DOF_COLUMNS = [
+    ("mean", lambda d: f"{d}_mean_{DOF_UNITS[d]}"),
     ("amp", lambda d: f"{d}_amp_{DOF_UNITS[d]}"),
     ("freq", lambda d: f"{d}_freq_hz"),
     ("phase", lambda d: f"{d}_phase_deg"),
     ("wave", lambda d: f"{d}_wave"),
     ("asym", lambda d: f"{d}_asym"),
 ]
-_GENERAL_COLUMNS = ["n_periods", "n_startup", "depth_mm", "flume_speed_cm_s"]
+_GENERAL_COLUMNS = ["n_periods", "n_startup", "flume_speed_cm_s"]
 FLAG_COLUMNS = ["isDone", "error"]
 
 _ALIASES = {
     "amplitude": "amp", "frequency": "freq", "waveform": "wave",
+    "offset": "mean", "static": "mean", "static_offset": "mean", "mean_offset": "mean",
     "asymmetry": "asym", "amp_fraction": "asym", "amplitude_fraction": "asym",
     "np": "n_periods", "n_p": "n_periods", "periods": "n_periods",
     "ns": "n_startup", "n_s": "n_startup", "startup_periods": "n_startup",
     "n_startup_cooldown": "n_startup",
-    "depth": "depth_mm", "immersion_depth": "depth_mm",
     "flume_speed": "flume_speed_cm_s", "speed": "flume_speed_cm_s",
     "u": "flume_speed_cm_s",
     "is_done": "isdone", "done": "isdone", "error_flag": "error",
@@ -97,12 +108,13 @@ def header_key(header) -> str:
 # ----------------------------------------------------------------------
 @dataclass
 class DofMotion:
-    """Oscillation of one degree of freedom."""
-    amp: float = 0.0      # deg or mm; 0 = this DoF does not move
+    """Static offset and oscillation of one degree of freedom."""
+    amp: float = 0.0      # deg or mm; 0 = this DoF does not oscillate
     freq: float = 0.0     # Hz
     phase: float = 0.0    # deg
     wave: str = "sine"
     asym: float = 1.0     # amplitude fraction, 1 = symmetric
+    mean: float = 0.0     # deg or mm; static offset from the zero position
 
     @property
     def active(self) -> bool:
@@ -115,10 +127,19 @@ class Case:
     dofs: dict = field(default_factory=lambda: {d: DofMotion() for d in DOFS})
     n_periods: float = 0.0
     n_startup: float = 0.0
-    depth_mm: float = 0.0
     flume_speed_cm_s: float = 0.0
     is_done: int = 0
     error: int = 0
+
+    @property
+    def means(self) -> list:
+        """Static offsets [roll, pitch, yaw, surge, sway, plunge]."""
+        return [self.dofs[d].mean for d in DOFS]
+
+    @property
+    def tilted(self) -> bool:
+        """True if any rotation has a static offset (it is ramped in and out)."""
+        return any(self.dofs[d].mean != 0.0 for d in ROT_DOFS)
 
     @property
     def ref_freq(self) -> float:
@@ -174,7 +195,7 @@ class Case:
             problems.append("no frequency given")
         if self.n_periods <= 0:
             problems.append("n_periods must be > 0")
-        moving = any(m.active for m in self.dofs.values())
+        moving = any(m.active for m in self.dofs.values()) or self.tilted
         if moving and self.n_startup < min_startup:
             problems.append(f"n_startup must be >= {min_startup:g} so the motion "
                             f"starts gently")
@@ -189,6 +210,7 @@ class Case:
         out = {}
         for name, m in self.dofs.items():
             unit = DOF_UNITS[name]
+            out[f"{name}_mean_{unit}"] = m.mean
             out[f"{name}_amp_{unit}"] = m.amp
             out[f"{name}_freq_hz"] = m.freq
             out[f"{name}_phase_deg"] = m.phase
@@ -196,7 +218,6 @@ class Case:
             out[f"{name}_asym"] = m.asym
         out["n_periods"] = self.n_periods
         out["n_startup"] = self.n_startup
-        out["depth_mm"] = self.depth_mm
         out["flume_speed_cm_s"] = self.flume_speed_cm_s
         return out
 
@@ -307,6 +328,36 @@ class CaseSheet:
         """Required general columns that the sheet does not have."""
         return [c for c in _GENERAL_COLUMNS if self.column(c) is None]
 
+    def old_columns(self) -> list[str]:
+        """Headers that use the degree-of-freedom names of the first version."""
+        return [h for h in self.headers
+                if header_key(h).split("_")[0] in _OLD_DOFS
+                and re.search(r"_(amp|freq|phase|wave|asym)$", header_key(h))]
+
+    def has_depth_column(self) -> bool:
+        """The first version's immersion-depth column, replaced by plunge_mean_mm."""
+        return any(header_key(h) in ("depth", "immersion_depth") for h in self.headers)
+
+    def problems(self) -> list[str]:
+        """Reasons the sheet as a whole cannot be run."""
+        out = []
+        missing = self.missing_columns()
+        if missing:
+            out.append("no column for: " + ", ".join(missing))
+        old = self.old_columns()
+        if old:
+            out.append(
+                "it uses the old degree-of-freedom names (" + ", ".join(old[:3])
+                + ("..." if len(old) > 3 else "") + "). The names are now roll, "
+                "pitch, yaw (about x, y, z) and surge, sway, plunge (along x, y, "
+                "z); the old 'pitch' is now 'yaw'. Rename the columns")
+        if self.has_depth_column():
+            out.append(
+                "it has a depth_mm column. Immersion is now set by plunge_mean_mm: "
+                "the height of the top of the propulsor above the water surface "
+                "(negative = under water). Replace the column")
+        return out
+
     # ------------------------------------------------------------ parsing
     def parse_row(self, index: int) -> Case:
         """Row `index` (0-based) -> Case. Raises CaseError with the reason."""
@@ -319,6 +370,7 @@ class CaseSheet:
         case = Case(number=index + 1)
         for d in DOFS:
             case.dofs[d] = DofMotion(
+                mean=_number(cell(f"{d}_mean"), f"{d} mean offset"),
                 amp=_number(cell(f"{d}_amp"), f"{d} amplitude"),
                 freq=_number(cell(f"{d}_freq"), f"{d} frequency"),
                 phase=_number(cell(f"{d}_phase"), f"{d} phase"),
@@ -327,7 +379,6 @@ class CaseSheet:
             )
         case.n_periods = _number(cell("n_periods"), "n_periods")
         case.n_startup = _number(cell("n_startup"), "n_startup")
-        case.depth_mm = _number(cell("depth_mm"), "depth")
         case.flume_speed_cm_s = _number(cell("flume_speed_cm_s"), "flume speed")
         case.is_done = int(_number(cell("isdone"), "isDone"))
         case.error = int(_number(cell("error"), "error"))
@@ -432,18 +483,21 @@ def write_template(path) -> Path:
             r[sheet.column(key)] = value
         sheet.rows.append(r)
 
-    common = dict(n_periods=10, n_startup=3, depth_mm=150, isDone=0, error=0)
-    # 1: pure pitch.  2: pitch + heave, 90 deg apart.  3: triangle heave.
-    # 4: asymmetric flap.  5: two frequencies (periods counted at 0.5 Hz).
-    row(pitch_amp=10, pitch_freq=0.5, pitch_wave="sine", pitch_asym=1,
+    # Every static offset is 0: the zero position (propulsor centred, top at
+    # the water surface, unrotated).
+    common = dict(n_periods=10, n_startup=3, isDone=0, error=0,
+                  **{f"{d}_mean": 0 for d in DOFS})
+    # 1: pure yaw.  2: yaw + sway, 90 deg apart.  3: triangle sway.
+    # 4: asymmetric roll.  5: two frequencies (periods counted at 0.5 Hz).
+    row(yaw_amp=10, yaw_freq=0.5, yaw_wave="sine", yaw_asym=1,
         flume_speed_cm_s=20, **common)
-    row(pitch_amp=15, pitch_freq=0.5, pitch_phase=90, pitch_wave="sine",
-        heave_amp=30, heave_freq=0.5, heave_wave="sine",
+    row(yaw_amp=15, yaw_freq=0.5, yaw_phase=90, yaw_wave="sine",
+        sway_amp=30, sway_freq=0.5, sway_wave="sine",
         flume_speed_cm_s=20, **common)
-    row(heave_amp=40, heave_freq=0.4, heave_wave="triangle",
+    row(sway_amp=40, sway_freq=0.4, sway_wave="triangle",
         flume_speed_cm_s=20, **common)
-    row(flap_amp=10, flap_freq=0.5, flap_wave="sine", flap_asym=0.5,
+    row(roll_amp=10, roll_freq=0.5, roll_wave="sine", roll_asym=0.5,
         flume_speed_cm_s=30, **common)
-    row(pitch_amp=10, pitch_freq=1.0, surge_amp=20, surge_freq=0.5,
+    row(yaw_amp=10, yaw_freq=1.0, surge_amp=20, surge_freq=0.5,
         flume_speed_cm_s=30, **common)
     return sheet.save(path)

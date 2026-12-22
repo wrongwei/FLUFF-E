@@ -8,7 +8,7 @@ uneven. A child process has its own interpreter, so the GUI can be as busy
 as it likes.
 
 RunnerHandle is the GUI's side:
-    start(request)     launch the child
+    start(request)     launch the child (a Series-, Zero-, Move- or FlumeRequest)
     poll()             -> list of (kind, data) events since the last call
     stop() / estop()   set the flags the runner checks
     answer(id, yes)    reply to an "ask" event
@@ -25,7 +25,10 @@ import queue
 import threading
 import time
 
-from .runner import Control, SeriesRequest, SeriesRunner
+from .runner import (Control, FlumeRequest, FlumeRunner, MoveRequest, MoveRunner,
+                     SeriesRunner, ZeroRequest, ZeroRunner)
+
+_JOBS = {ZeroRequest: ZeroRunner, MoveRequest: MoveRunner, FlumeRequest: FlumeRunner}
 
 
 def _serve(request, events, commands, stop, estop, watch_parent):
@@ -60,7 +63,8 @@ def _serve(request, events, commands, stop, estop, watch_parent):
             stop.set()
         threading.Thread(target=watchdog, daemon=True).start()
 
-    SeriesRunner(request, emit, Control(stop, estop, ask)).run()
+    job = _JOBS.get(type(request), SeriesRunner)
+    job(request, emit, Control(stop, estop, ask)).run()
 
 
 class RunnerHandle:
@@ -76,9 +80,9 @@ class RunnerHandle:
             self._stop, self._estop = ctx.Event(), ctx.Event()
             self._ctx = ctx
 
-    def start(self, request: SeriesRequest) -> None:
+    def start(self, request) -> None:
         if self.running:
-            raise RuntimeError("a series is already running")
+            raise RuntimeError("a job is already running")
         self._stop.clear()
         self._estop.clear()
         args = (request, self._events, self._commands, self._stop, self._estop,
